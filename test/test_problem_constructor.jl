@@ -1,9 +1,10 @@
-# ParameterEstimationProblem(system, measured_quantities; ...) (2026-10-06):
+# ParameterEstimationProblem(system, measured_quantities; ...):
 # the short constructor takes a ModelingToolkit system and data under the names
 # of the measured quantities, and stores both in the form the estimator reads.
 # Also how a result prints. Nothing here runs an estimation.
 
 using ODEParameterEstimation
+using ODEParameterEstimation: package_wide_default_ode_solver
 using ModelingToolkit
 using ModelingToolkit: t_nounits as t, D_nounits as D
 using OrderedCollections
@@ -126,7 +127,7 @@ using Test
 		@test_throws "`datasiz` is not an estimation option" estimate(with_data; datasiz = 3)
 		@test_throws "`datasiz` and `sed` are not estimation options" estimate(with_data; datasiz = 3, sed = 1)
 		@test_throws "`datasiz` is not an estimation option" sample_problem_data(with_data; datasiz = 3)
-		@test_throws "as in `interpolators = [InterpolatorAAAD]`" estimate(with_data; interpolator = InterpolatorAAAD)
+		@test_throws "as in `interpolators = [InterpolatorAAA]`" estimate(with_data; interpolator = InterpolatorAAA)
 
 		# A model that is not rational is refused in the terms it was written in.
 		@parameters g
@@ -137,16 +138,43 @@ using Test
 	end
 end
 
+@testset "The nine-field constructor takes a plain Dict of data" begin
+	# Older scripts pass a Dict keyed by the measured right-hand sides. A
+	# Union-typed field once refused it.
+	@parameters k
+	@variables x(t) y(t)
+	model, mq = create_ordered_ode_system("decay", [x], [k], [D(x) ~ -k * x], [y ~ x])
+	times = collect(range(0.0, 1.0, length = 5))
+	data = Dict(mq[1].rhs => 2.0 .* exp.(-0.7 .* times), "t" => times)
+	pep = ParameterEstimationProblem("decay", model, mq, data, [0.0, 1.0], nothing,
+		OrderedDict(k => 0.7), OrderedDict(x => 2.0), 0)
+	@test pep.data_sample isa OrderedDict{Union{String, Num}, Vector{Float64}}
+	@test first(keys(pep.data_sample)) == "t"
+	@test pep.data_sample["t"] == times
+	@test pep.data_sample[mq[1].rhs] ≈ 2.0 .* exp.(-0.7 .* times)
+end
+
+@testset "Simulated data can be sampled at uneven times" begin
+	@parameters k
+	@variables x(t) y(t)
+	@named decay = System([D(x) ~ -k * x], t)
+	problem = ParameterEstimationProblem(decay, [y ~ x]; true_values = [k => 0.7, x => 2.0])
+	# Outside the default time interval, and not starting at zero: the initial
+	# conditions are the values at the first sample.
+	times = [0.5, 0.6, 1.0, 2.5]
+	sampled = sample_problem_data(problem; datasize = 4, uneven_sampling_times = times)
+	@test sampled.data_sample["t"] == times
+	@test sampled.data_sample[Num(x)] ≈ 2.0 .* exp.(-0.7 .* (times .- 0.5)) rtol = 1e-8
+end
+
 @testset "State names need not be ASCII" begin
 	# These helpers cut "(t)" off by byte offset, which is not a character
-	# boundary after θ and raised StringIndexError (2026-10-06).
+	# boundary after θ and raised StringIndexError.
 	@parameters g
 	@variables θ(t) ω(t)
 	states = ModelingToolkit.unwrap.([θ, ω])
 	@test ODEParameterEstimation._state_base_name_set(states) == Set(["θ", "ω"])
 	@test isequal(ODEParameterEstimation._model_symbol_from_name("ω", states, [ModelingToolkit.unwrap(g)]), states[2])
-	@test ODEParameterEstimation.extract_base_name(Symbol("θ(t)")) == "θ"
-	@test ODEParameterEstimation.extract_base_name(:x1) == "x1"
 end
 
 @testset "Reading a result" begin

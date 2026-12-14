@@ -142,9 +142,6 @@ function convert_to_real_or_complex_array(values)::Union{Array{Float64, 1}, Arra
 end
 
 
-
-
-
 """
 	create_interpolants(
 		measured_quantities::Vector{ModelingToolkit.Equation},
@@ -193,8 +190,6 @@ function create_interpolants(
 end
 
 
-
-
 function determine_optimal_points_count(model, measured_quantities, max_num_points, t_vector, nooutput)
 	(t, eqns, states, params) = unpack_ODE(model)
 	time_interval = extrema(t_vector)
@@ -230,8 +225,6 @@ function determine_optimal_points_count(model, measured_quantities, max_num_poin
 	return good_num_points, good_deriv_level, good_udict, good_varlist, good_DD
 
 end
-
-
 
 
 function _state_base_name_set(states)
@@ -304,12 +297,14 @@ function _rank_based_fix_candidates(candidate_vars, symbolic_identifiable_funcs,
 	for f in funcs_filtered
 		union!(all_vars, Symbolics.get_variables(f))
 	end
-	# Seeded (postcampaign review P1): this Jacobian's pivoted-QR column order
+	# Seeded: this Jacobian's pivoted-QR column order
 	# decides WHICH unidentifiable parameter gets fixed to 1.0 — a structural
 	# decision that must not vary run-to-run with the global RNG.
+	# The values go to the variables in name order: Symbolics lists them in an
+	# order that follows hash values, which change between Julia versions.
 	fix_probe_rng = MersenneTwister(0x9f4d0329)
 	val_dict = Dict{Num, Float64}()
-	for v in all_vars
+	for v in sort(collect(all_vars); by = string)
 		val_dict[v] = 0.5 + rand(fix_probe_rng)
 	end
 	J_num = Array{Float64}(undef, length(funcs_filtered), length(param_syms))
@@ -503,7 +498,6 @@ function build_si_template_for_fixed_params(
 	si_fix_strategy::Symbol = _OPT_STRUCT_DEFAULTS.si_fix_strategy,
 	structural_analysis::Union{Nothing, SIStructuralAnalysis} = nothing,
 	pre_fixed_params = OrderedDict{Num, Float64}(),
-	placeholder_fail_categories = Symbol[],
 	compute_multiplicity = true,
 )
 	template_equations, derivative_dict, unidentifiable, identifiable_funcs, si_variable_role_summary, si_template_metadata = get_si_equation_system(
@@ -516,7 +510,6 @@ function build_si_template_for_fixed_params(
 		si_fix_strategy = si_fix_strategy,
 		structural_analysis = structural_analysis,
 		pre_fixed_params = pre_fixed_params,
-		placeholder_fail_categories = placeholder_fail_categories,
 		compute_multiplicity = compute_multiplicity,
 	)
 	template_DD = ensure_si_template_dd_support(ordered_model, measured_quantities, base_DD, derivative_dict)
@@ -533,25 +526,6 @@ function build_si_template_for_fixed_params(
 	)
 end
 
-function select_one_legacy_template_fix_variable(si_template, already_fixed::Set, diagnostics; states = nothing)
-	if hasproperty(si_template, :structural_analysis) && si_template.structural_analysis.strategy == :local_basis
-		fixed_names = Set(string.(collect(already_fixed)))
-		remaining = filter(q -> !(q in fixed_names), si_template.structural_analysis.coordinate_basis)
-		return isempty(remaining) ? (nothing, nothing) : (Symbolics.variable(Symbol(first(remaining))), 1.0)
-	end
-	candidate_vars = _candidate_fix_variables(si_template.unidentifiable, already_fixed, states)
-	if isempty(candidate_vars)
-		diagnostics && println("[LEGACY-TEMPLATE-REPAIR] No unfixed structural candidates remain for legacy square repair")
-		return nothing, nothing
-	end
-
-	symbolic_identifiable_funcs = _symbolic_identifiable_functions(si_template.identifiable_funcs)
-	selected = _rank_based_fix_candidates(candidate_vars, symbolic_identifiable_funcs, diagnostics)
-	param_to_fix = isempty(selected) ? candidate_vars[1] : selected[1]
-	param_to_fix_sym = Symbolics.variable(Symbol(string(param_to_fix)))
-	diagnostics && println("[LEGACY-TEMPLATE-REPAIR] Selected fix variable: $param_to_fix_sym")
-	return param_to_fix_sym, 1.0
-end
 
 function prepare_si_template_with_structural_fix(
 	ordered_model,
@@ -564,7 +538,6 @@ function prepare_si_template_with_structural_fix(
 	infolevel = diagnostics ? 1 : 0,
 	si_probability = 0.99,
 	si_fix_strategy::Symbol = _OPT_STRUCT_DEFAULTS.si_fix_strategy,
-	placeholder_fail_categories = Symbol[],
 	compute_multiplicity::Bool = true,
 )
 	initial_template = build_si_template_for_fixed_params(
@@ -576,7 +549,6 @@ function prepare_si_template_with_structural_fix(
 		si_probability = si_probability,
 		si_fix_strategy = si_fix_strategy,
 		pre_fixed_params = OrderedDict{Num, Float64}(),
-		placeholder_fail_categories = placeholder_fail_categories,
 		# Detection pass: discovers what is unidentifiable on the raw model, so a
 		# partially identifiable system is positive-dimensional here by design.
 		# M is computed only on the final fixed template below.
@@ -597,7 +569,6 @@ function prepare_si_template_with_structural_fix(
 		si_fix_strategy = si_fix_strategy,
 		structural_analysis = initial_template.structural_analysis,
 		pre_fixed_params = OrderedDict{Num, Float64}(k => v for (k, v) in structural_fix_set),
-		placeholder_fail_categories = placeholder_fail_categories,
 		compute_multiplicity = compute_multiplicity,
 	)
 	structure = analyze_si_template_structure(final_template)
@@ -629,33 +600,6 @@ function prepare_si_template_with_structural_fix(
 	return final_template, structure
 end
 
-
-"""
-	handle_unidentifiability(si_template, diagnostics; states, params)
-
-# Arguments
-- `si_template`: Template with structural analysis (or a legacy identifiable-function list).
-- `states`, `params`: Original symbols used to report representative assignments.
-
-# Returns
-The equations and template after applying the chosen representative assignments
-to jet-0 coordinates. Differential equations remain unchanged.
-"""
-function handle_unidentifiability(si_template, diagnostics; states = nothing, params = nothing)
-	structural_fix_info = derive_structural_fix_set(si_template, diagnostics; states = states, params = params)
-	if isempty(structural_fix_info.pre_fixed)
-		return si_template.equations, si_template
-	end
-	fix_dict = Dict{Any, Float64}()
-	for (param, fix_value) in structural_fix_info.pre_fixed
-		fix_dict[Symbolics.variable(Symbol(string(param) * "_0"))] = fix_value
-	end
-	template_equations = Symbolics.substitute.(si_template.equations, Ref(fix_dict))
-	full_equations = hasproperty(si_template, :all_equations) ? si_template.all_equations : si_template.equations
-	new_si_template = (; si_template..., equations = template_equations,
-		all_equations = Symbolics.substitute.(full_equations, Ref(fix_dict)))
-	return template_equations, new_si_template
-end
 
 """
 	compute_default_bounds(PEP::ParameterEstimationProblem; multiplier = DEFAULT_BOUND_MULTIPLIER)
@@ -772,7 +716,7 @@ function process_raw_solution(raw_sol, model::OrderedODESystem, data_sample, ode
 
 
 	# (The former post-err second parameter pass was folded into the single pass
-	# above — postcampaign review P0#1: two passes with different ordering
+	# above: two passes with different ordering
 	# conventions meant the ODE solve/err and the returned dict could describe
 	# different parameter vectors whenever MTK order != declaration order.)
 
@@ -946,7 +890,6 @@ function multipoint_numerical_jacobian(
 	for k in eachindex(ic_dict_vector)
 		append!(full_values, collect(values(ic_dict_vector[k])))
 	end
-
 
 
 	matrix = ForwardDiff.jacobian(f, full_values)
@@ -1175,47 +1118,6 @@ function multipoint_local_identifiability_analysis(
 end
 
 
-
-
-
-
-
-"""
-	calculate_observable_derivatives(equations, measured_quantities, nderivs=5)
-
-Calculate symbolic derivatives of observables up to the specified order using ModelingToolkit.
-Returns the expanded measured quantities with derivatives and the derivative variables.
-"""
-function calculate_observable_derivatives(equations, measured_quantities, nderivs = 5)
-	# Create equation dictionary for substitution
-	equation_dict = Dict(eq.lhs => eq.rhs for eq in equations)
-
-	n_observables = length(measured_quantities)
-
-	# Create symbolic variables for derivatives
-	ObservableDerivatives = Symbolics.variables(:d_obs, 1:n_observables, 1:nderivs)
-
-	# Initialize vector to store derivative equations
-	SymbolicDerivs = Vector{Vector{Equation}}(undef, nderivs)
-
-	# Calculate first derivatives
-	SymbolicDerivs[1] = [ObservableDerivatives[i, 1] ~ Symbolics.substitute(expand_derivatives(D(measured_quantities[i].rhs)), equation_dict) for i in 1:n_observables]
-
-	# Calculate higher order derivatives
-	for j in 2:nderivs
-		SymbolicDerivs[j] = [ObservableDerivatives[i, j] ~ Symbolics.substitute(expand_derivatives(D(SymbolicDerivs[j-1][i].rhs)), equation_dict) for i in 1:n_observables]
-	end
-
-	# Create new measured quantities with derivatives
-	expanded_measured_quantities = copy(measured_quantities)
-	append!(expanded_measured_quantities, vcat(SymbolicDerivs...))
-
-	return expanded_measured_quantities, ObservableDerivatives
-end
-
-
-
-
 """
 	lookup_value(var, var_search, soln_index::Int,
 				good_udict::AbstractDict, trivial_dict::AbstractDict,
@@ -1262,7 +1164,7 @@ function lookup_value(var, var_search, soln_index::Int,
 	if isnothing(index)
 		# Convert x(t) -> x_0, k5 -> k5_0, k_1 -> k_1_0, xˍt -> x_1, xˍtt -> x_2, etc.
 		try
-			# Phase B: with the explicit template_var_map in place upstream, this
+			# With the explicit template_var_map in place upstream, this
 			# string-heuristic path should only fire for unmapped/legacy callers —
 			# make that observable.
 			@debug "lookup_value falling through to name heuristics" var_search
@@ -1684,8 +1586,8 @@ function _build_polish_context(
 	# pick up `opts.polish_coordinate_policy` (default `:auto` = per-variable);
 	# scalar polish methods default to `:linear` to preserve byte-equivalent legacy
 	# behavior. Explicit `coordinate_transform = :linear` / `:log_positive` keeps
-	# its meaning regardless of `polish_method` (used by tests and bounds-aware
-	# callers in benchmark scripts).
+	# its meaning regardless of `polish_method` (used by tests and by callers
+	# that pass bounds).
 	resolved_transform = if !isnothing(coordinate_transform)
 		coordinate_transform
 	elseif is_residual_polish_method(opts.polish_method)
@@ -1742,8 +1644,7 @@ function _build_polish_context(
 
 	# Bounds: use user-specified if set (length MISMATCH throws — fail-fast; the
 	# old silent fallback to the ±1e6 box let polished results escape the user's
-	# intended bounds, docs/internal/2026-06-19_transform_bounds_mismatch.md). Otherwise
-	# auto-compute from data scale.
+	# intended bounds). Otherwise auto-compute from data scale.
 	# Note: only BFGS/LBFGS support Fminbox bounds wrapping; Newton-family optimizers
 	# silently ignore bounds in _polish_single_from_context.
 	if !isnothing(opts.opt_lb) || !isnothing(opts.opt_ub)
@@ -2119,7 +2020,7 @@ function _polish_single_from_context(
 		p = Dict(ctx.param_syms .=> param_opt),
 		build_initializeprob = false,
 	)
-	# Guarded like the in-loss solves (postcampaign review P1): a throwing
+	# Guarded like the in-loss solves: a throwing
 	# integrator here (e.g. SingularException on a rank-deficient candidate) sits
 	# in the nothing-else-worked terminal paths and must not kill the estimation.
 	sol_final = try
@@ -2189,7 +2090,7 @@ function _polish_cluster_metadata(
 		clamped_p0s[i] = use_bounds ? clamp.(p0, ctx.lb, ctx.ub) : Float64.(p0)
 	end
 
-	# Phase B branch-detection path: pre-polish err filter + L-inf normalized
+	# Branch-detection path: pre-polish err filter + L-inf normalized
 	# clustering in identifiable-only variable space. When opts.branch_detection
 	# is false, fall through to the legacy uniform-max-rel-dist code below.
 	if opts.branch_detection && n_candidates >= 2
@@ -2372,30 +2273,6 @@ function _polish_batch_from_context(
 	maxiters = opts.polish_maxiters
 	n_candidates = length(candidates)
 
-	# Optional instrumentation: dump the raw HC candidate list (input to clustering)
-	# to a CSV. Idempotent overwrite per call. Used for offline branch-clustering analysis.
-	if !isnothing(opts.dump_raw_candidates_path) && n_candidates > 0
-		try
-			state_keys = collect(keys(candidates[1].states))
-			param_keys = collect(keys(candidates[1].parameters))
-			open(opts.dump_raw_candidates_path, "w") do io
-				header_state = join(["s::$(string(k))" for k in state_keys], ",")
-				header_param = join(["p::$(string(k))" for k in param_keys], ",")
-				println(io, "hc_idx,$(header_state),$(header_param),err,all_unidentifiable")
-				for (i, c) in enumerate(candidates)
-					sv = join((string(get(c.states, k, NaN)) for k in state_keys), ",")
-					pv = join((string(get(c.parameters, k, NaN)) for k in param_keys), ",")
-					ev = isnothing(c.err) ? "" : string(c.err)
-					unid = join((string(u) for u in c.all_unidentifiable), ";")
-					println(io, "$(i),$(sv),$(pv),$(ev),$(unid)")
-				end
-			end
-		catch e
-			_rethrow_if_interrupt(e)
-			@warn "dump_raw_candidates_path write failed: $e"
-		end
-	end
-
 	cluster_meta = _timed_detail_stage!(batch_stages, :cluster_metadata) do
 		_polish_cluster_metadata(ctx, candidates; opts = opts)
 	end
@@ -2537,31 +2414,6 @@ function _polish_batch_from_context(
 		end
 	end
 
-	# Optional instrumentation: dump the polished-only outputs (one per cluster rep,
-	# before any downstream clustering steps). Each row carries polish_source_hc_idx.
-	if !isnothing(opts.dump_polished_path) && !isempty(polished_only)
-		try
-			state_keys = collect(keys(polished_only[1].states))
-			param_keys = collect(keys(polished_only[1].parameters))
-			open(opts.dump_polished_path, "w") do io
-				header_state = join(["s::$(string(k))" for k in state_keys], ",")
-				header_param = join(["p::$(string(k))" for k in param_keys], ",")
-				println(io, "polish_idx,polish_source_hc_idx,$(header_state),$(header_param),err,post_polish_error")
-				for (i, c) in enumerate(polished_only)
-					sv = join((string(get(c.states, k, NaN)) for k in state_keys), ",")
-					pv = join((string(get(c.parameters, k, NaN)) for k in param_keys), ",")
-					ev = isnothing(c.err) ? "" : string(c.err)
-					ppe = (hasproperty(c, :provenance) && !isnothing(c.provenance.post_polish_error)) ? string(c.provenance.post_polish_error) : ""
-					psh = (hasproperty(c, :provenance) && !isnothing(c.provenance.polish_source_hc_idx)) ? string(c.provenance.polish_source_hc_idx) : ""
-					println(io, "$(i),$(psh),$(sv),$(pv),$(ev),$(ppe)")
-				end
-			end
-		catch e
-			_rethrow_if_interrupt(e)
-			@warn "dump_polished_path write failed: $e"
-		end
-	end
-
 	if !opts.nooutput
 		println("  Polish total: $(round(time() - polish_start; digits=1))s for $n_unique unique solutions (from $n_candidates candidates)")
 	end
@@ -2599,7 +2451,7 @@ function direct_optimization_parameter_estimation(PEP::ParameterEstimationProble
 	_run_ctx_begin_uq!(opts.compute_uncertainty)
 	if opts.compute_uncertainty && isnothing(_run_ctx_noise_interpolants(:agp_uq))
 		configured = resolve_interpolator_list(opts)
-		agp_idx = findfirst(pair -> first(pair) == InterpolatorAGPUQ, configured)
+		agp_idx = findfirst(pair -> first(pair) == InterpolatorGPUncertainty, configured)
 		if !isnothing(agp_idx)
 			method, custom = configured[agp_idx]
 			interp_func = get_interpolator_function(

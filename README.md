@@ -2,6 +2,8 @@
 
 [![Documentation](https://img.shields.io/badge/docs-dev-blue.svg)](https://orebas.github.io/ODEParameterEstimation.jl/dev/)
 [![Build Status](https://github.com/orebas/ODEParameterEstimation.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/orebas/ODEParameterEstimation.jl/actions/workflows/CI.yml?query=branch%3Amain)
+[![Coverage](https://codecov.io/gh/orebas/ODEParameterEstimation.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/orebas/ODEParameterEstimation.jl)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23568046.svg)](https://doi.org/10.5281/zenodo.23568046)
 
 ODEParameterEstimation.jl fits the parameters and initial conditions of an ODE
 model to time-series data.
@@ -20,12 +22,11 @@ built from polynomials and ratios of polynomials.
 
 ## Installation
 
-Julia 1.12 or later is required. The package is not in the General registry
-yet, so install it from GitHub:
+Julia 1.12 or later is required.
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/orebas/ODEParameterEstimation.jl")
+Pkg.add("ODEParameterEstimation")
 Pkg.add("ModelingToolkit")
 ```
 
@@ -64,7 +65,7 @@ ParameterEstimationResult
   Initial conditions (t = 0)
     prey(t) = 1
     predators(t) = 0.5
-  Fit error: 7.41e-26
+  Fit error: ...
 ```
 
 With your own measurements, pass them instead of simulating:
@@ -108,6 +109,14 @@ If you use this package in your work, please cite the papers it is based on:
 
 BibTeX entries are in [`CITATION.bib`](CITATION.bib).
 
+## ParameterEstimation.jl
+
+[ParameterEstimation.jl](https://github.com/iliailmer/ParameterEstimation.jl)
+is the original implementation of the same method, and this package started
+from it. It has fewer dependencies, runs on Julia 1.10, and suits exact data.
+This package adds curve fits that smooth noisy data and refines each answer
+against the data. New users are recommended to start here.
+
 ## Contributing
 
 Bug reports and pull requests are welcome. The manual's
@@ -116,5 +125,6 @@ says how to run the tests and build the documentation.
 
 ## License
 
-[GPL-3.0](LICENSE). The package includes code adapted from GaussianProcesses.jl
-and SIAN-Julia, which keep their MIT notices beside the source.
+[GPL-3.0](LICENSE). The package includes code adapted from ParameterEstimation.jl
+(also GPL-3.0), GaussianProcesses.jl and SIAN-Julia. The last two keep their MIT
+notices beside the source.

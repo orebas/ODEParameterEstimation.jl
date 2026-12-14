@@ -3,16 +3,13 @@ using OrderedCollections
 using Logging
 using LinearAlgebra
 using NonlinearSolve
-using OrdinaryDiffEq
 using Statistics
 
 # Use functions from the current module
 using ..ODEParameterEstimation
 
-# Shared helper relocated from consensus_estimation.jl (2026-06-09) to sever the only
-# production -> research call hook. Builds a "candidate-as-truth" PEP from a result.
-# Production callers: branch_completion.jl, sensitivity_seeds.jl. Also used by the
-# research consensus cluster now living under src/research/.
+# Builds a "candidate-as-truth" PEP from a result.
+# Callers: branch_completion.jl, sensitivity_seeds.jl.
 function _consensus_candidate_pep(pep::ParameterEstimationProblem, candidate::ParameterEstimationResult)
 	return ParameterEstimationProblem(
 		pep.name,
@@ -319,59 +316,6 @@ function setup_identifiability(
 	)
 end
 
-"""
-	setup_parameter_estimation(PEP::ParameterEstimationProblem; max_num_points, point_hint)
-
-Setup phase for parameter estimation. This extracts the necessary data from the problem,
-determines the optimal number of points to use, analyzes identifiability, and selects
-time indices for sampling.
-
-This is a backward-compatible wrapper around `setup_identifiability` that also creates
-interpolants and picks time points.
-
-# Arguments
-- `PEP`: Parameter estimation problem
-- `max_num_points`: Maximum number of points to use
-- `point_hint`: Hint for where to sample in the time series (0-1 range)
-
-# Returns
-- Named tuple with all settings needed for the solution phase
-"""
-function setup_parameter_estimation(
-	PEP::ParameterEstimationProblem;
-	max_num_points = 1,
-	point_hint = 0.5,
-	nooutput = false,
-	interpolator = nothing,
-)
-	# Run the shared identifiability analysis
-	ident_data = setup_identifiability(PEP; max_num_points = max_num_points, nooutput = nooutput)
-
-	# Create interpolants for measurement data (interpolator-dependent)
-	interpolants = create_interpolants(PEP.measured_quantities, PEP.data_sample, ident_data.t_vector, interpolator)
-
-	# Pick time points for estimation
-	time_index_set = pick_points(ident_data.t_vector, ident_data.good_num_points, interpolants, point_hint)
-	@debug "Using these points: $(time_index_set)"
-	@debug "Using these observations and their derivatives: $(ident_data.good_deriv_level)"
-
-	return (
-		states = ident_data.states,
-		params = ident_data.params,
-		t_vector = ident_data.t_vector,
-		interpolants = interpolants,
-		good_num_points = ident_data.good_num_points,
-		good_deriv_level = ident_data.good_deriv_level,
-		good_udict = ident_data.good_udict,
-		good_varlist = ident_data.good_varlist,
-		good_DD = ident_data.good_DD,
-		time_index_set = time_index_set,
-		all_unidentifiable = ident_data.all_unidentifiable,
-		numerical_advisory = ident_data.numerical_advisory,
-	)
-end
-
-
 function is_structurally_unidentifiable(var, all_unidentifiable)
 	return any(entry -> isequal(entry, var) || string(entry) == string(var), all_unidentifiable)
 end
@@ -469,8 +413,7 @@ function _legacy_estimator_kind(prov::ResultProvenance)::Symbol
 	prov.source_type == :synthesized_aggregate && return :synthesized_aggregate
 	prov.source_type == :sensitivity_seed && return :sensitivity_seed
 	prov.source_type == :branch_completed && return :branch_completed
-	prov.rescue_path in (:algebraic_resolve_t0, :algebraic_resolve_shoot,
-		:algebraic_resolve_seeded) && return :state_resolve
+	prov.rescue_path in (:algebraic_resolve_t0, :algebraic_resolve_shoot) && return :state_resolve
 	prov.source_type == :multipoint && return :multipoint_algebraic
 	# `ResultProvenance()` historically defaulted to `:single_point`. Require a
 	# concrete production locator before accepting that legacy classification;
@@ -551,40 +494,6 @@ function si_template_lineage_kwargs(si_template)
 end
 
 """
-	solve_parameter_estimation(PEP, setup_data; system_solver, diagnostics, diagnostic_data)
-
-Solution phase for parameter estimation. Using the settings from the setup phase,
-this constructs and solves the system of equations to estimate parameters.
-
-# Arguments
-- `PEP`: Parameter estimation problem
-- `setup_data`: Data from the setup phase
-- `system_solver`: Legacy solver hook (unsupported)
-- `diagnostics`: Whether to output diagnostic information
-- `diagnostic_data`: Additional diagnostic data
-
-# Returns
-- Results from the solver (system solutions and metadata)
-"""
-function solve_parameter_estimation(
-	PEP::ParameterEstimationProblem,
-	setup_data;
-	system_solver = nothing,
-	interpolator = nothing,
-	diagnostics = false,
-	diagnostic_data = nothing,
-	save_system = true,
-	max_reconstruction_attempts = 10,  # TODO: magic number - should be moved to config options
-	max_deriv_level = 10,  # TODO: magic number - should be moved to config options
-	debug_solver = false,
-	debug_cas_diagnostics = false,
-	debug_dimensional_analysis = false,
-	polish_solver_solutions::Bool = false,
-)
-	throw(ArgumentError("solve_parameter_estimation is no longer supported. Use analyze_parameter_estimation_problem or optimized_multishot_parameter_estimation with EstimationOptions."))
-end
-
-"""
 	process_estimation_results(PEP, solution_data, lowest_time_index; polish_solutions, polish_maxiters, polish_method)
 
 Process the raw results from the solver into a format suitable for analysis.
@@ -610,8 +519,8 @@ length differs from `expected_len`, throw an ArgumentError naming the site, the
 expected layout, and the likely cause. Wrong-length bounds are always caller
 error or upstream transform drift — the old behavior (each consumer silently
 degrading differently: untransformed bounds into a scaled solve, fallback to
-the ±1e6 box, skipped backsolve clamp) shipped out-of-box polished results
-(docs/internal/2026-06-19_transform_bounds_mismatch.md, CSTR final_v2 evidence).
+the ±1e6 box, skipped backsolve clamp) returned refined results outside the
+requested bounds.
 No-op when bounds are unset or lengths match.
 """
 function _assert_bounds_length(opts, expected_len::Int, site::AbstractString, layout::AbstractString)
@@ -622,7 +531,7 @@ function _assert_bounds_length(opts, expected_len::Int, site::AbstractString, la
 			"$(site): user-supplied `$(name)` has length $(length(v)) but the current " *
 			"unknown vector needs $(expected_len) ($(layout)). A problem transform " *
 			"(transcendental handling, rescaling) likely changed the variable set after " *
-			"these bounds were written — see docs/internal/2026-06-19_transform_bounds_mismatch.md. " *
+			"these bounds were written. " *
 			"Supply bounds for the TRANSFORMED system, disable the transform " *
 			"(e.g. auto_handle_transcendentals=false), or unset opt_lb/opt_ub."))
 	end
@@ -719,7 +628,7 @@ function process_estimation_results(
 	trivial_dict = solution_data.trivial_dict
 	final_varlist = solution_data.final_varlist
 	trimmed_varlist = solution_data.trimmed_varlist
-	# Phase B: explicit MTK→jet-0 template map (absent on legacy/branch-completion
+	# Explicit MTK→jet-0 template map (absent on legacy/branch-completion
 	# fixtures — hasfield-guarded like the other optional solution_data fields).
 	template_var_map = hasfield(typeof(solution_data), :template_var_map) ?
 					   solution_data.template_var_map : OrderedDict{Num, Num}()
@@ -840,7 +749,7 @@ function process_estimation_results(
 			model_state_search = if !isempty(forward_subst_dict[1])
 				forward_subst_dict[1][(states[i])]
 			else
-				# SI workflow: prefer the explicit jet-0 template variable (Phase B).
+				# SI workflow: prefer the explicit jet-0 template variable.
 				get(template_var_map, states[i], states[i])
 			end
 			# Convert trivial_dict to Dict{Symbol, Any} to ensure type stability

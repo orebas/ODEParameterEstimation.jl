@@ -6,8 +6,8 @@
 # test_example_models.jl, which simulates every example model once. Use this
 # for rapid iteration while refactoring.
 #
-# This is NOT a substitute for the full FAST gate. Per CLAUDE.md, any
-# estimation-touching change must still be verified with:
+# This is NOT a substitute for the full suite. Any estimation-touching change
+# must still be verified with (see docs/src/contributing.md):
 #     julia --startup-file=no -e 'using Pkg; Pkg.test("ODEParameterEstimation")'
 #
 # Composition: standalone unit contracts, including the restored math and
@@ -20,6 +20,7 @@ using Test
 
 @testset "fast_unit (quiet contract gate)" begin
     include("package_contracts.jl")
+	include("test_small_contracts.jl")    # every option check, interpolator names, ranking, messages
 	include("test_nested_ad.jl")          # derivatives of an ODE solve nest in a fixed order
 	include("test_example_models.jl")     # every example model builds, is documented and simulates
 	include("test_core_types.jl")        # Result/PEP/DerivativeData type contracts + constants

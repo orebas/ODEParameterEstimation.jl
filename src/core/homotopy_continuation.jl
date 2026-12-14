@@ -1,26 +1,20 @@
 # ── HC.jl threading ───────────────────────────────────────────────────────────
 # `HomotopyContinuation.solve` defaults `threading = Threads.nthreads() > 1`, so at
 # JULIA_NUM_THREADS>1 it multi-threads its path tracker / mixed-cell (polyhedral)
-# computation. HC.jl is thread-safe since PR #669 (path tracking reworked onto native
-# Julia threading); the HC author (P. Breiding) confirms `threading=true` should always
-# work and the old "some CPUs hang" docstring is stale.
-# Validated 2026-06-05: biohydrogenation_3_1em8 ran end-to-end with threading=true in
-# 1.83h vs 4.81h threading-off — 2.63× faster, BIT-IDENTICAL recovery, no deadlock. The
-# earlier nondeterministic "Computing mixed cells" freeze (latent/receptor at threads=8)
-# did NOT reproduce on dedicated boxes and is believed pre-#669 / a rare race. We
-# therefore default HC's internal threading ON (the process already keeps all threads
-# for the pure-Julia polish, which yields to GC safepoints).
-# CAVEAT: that validation used bioh's SMALL mixed volume (~11/37). The large-mixed-volume
-# case (receptor, mixed_volume 63577) + threading is not yet proven deadlock-free; if a
-# hang recurs in HC's "Computing mixed cells", set this back to `false`.
+# computation. HC.jl has been thread-safe since PR #669 (path tracking reworked onto
+# native Julia threading). On a long biohydrogenation run, threading=true was 2.6× faster
+# than threading=false and gave bit-identical results. We therefore default HC's internal
+# threading ON (the process already keeps all threads for the pure-Julia polish, which
+# yields to GC safepoints).
+# CAVEAT: that check used a small mixed volume (~11/37). With a large mixed volume
+# (receptor, 63577) threading is not yet proven deadlock-free; if a hang recurs in HC's
+# "Computing mixed cells", set `hc_threading = false`.
 # All HomotopyContinuation.solve calls in this module route through `_hc_solve`.
 const HC_SOLVE_THREADING = Ref(true)
 # Compile mode for HC systems, passed EXPLICITLY per solve. Historically set
 # via `HomotopyContinuation.set_default_compile(:all)`, which mutates HC's
-# process-global default for every other caller/task in the process — a
-# composability defect (2026-07 review). Same Ref pattern as
-# HC_SOLVE_THREADING; promoting both to EstimationOptions fields is tracked
-# follow-up work.
+# process-global default for every other caller/task in the process. Same Ref
+# pattern as HC_SOLVE_THREADING.
 const HC_COMPILE_MODE = Ref{Symbol}(:all)
 # Per-analysis overrides come from the scoped RunContext (set from
 # EstimationOptions.hc_threading / hc_compile_mode at analyze entry); the Refs
@@ -30,30 +24,7 @@ _hc_solve(args...; kwargs...) = HomotopyContinuation.solve(args...;
 	compile = something(_run_ctx_hc_compile_mode(), HC_COMPILE_MODE[]),
 	kwargs...)
 
-"""
-	solve_with_nlopt(poly_system, varlist;
-					start_point=nothing,
-					optimizer=BFGS(),
-					polish_only=false,
-					options=Dict())
-
-Solves a polynomial system using traditional nonlinear optimization methods.
-Can be used either as a standalone solver or to polish solutions from other methods.
-
-# Arguments
-- `poly_system`: System of polynomial equations to solve
-- `varlist`: List of variables in the system
-- `start_point`: Optional starting point. If not provided, random initialization is used
-- `optimizer`: The optimization algorithm to use (default: BFGS)
-- `polish_only`: If true, assumes start_point is close to solution and uses more local methods
-- `options`: Dictionary of additional options for the optimizer
-
-# Returns
-- `solutions`: Array of solutions found
-- `hc_variables`: Variables in HomotopyContinuation format
-"""
-# Shared by the NLLS solvers below (Phase D2 dedup — was copied 4×): compile the
-# system via build_function, falling back to per-call substitute/value (orders of
+# Residual for solve_with_fast_nlopt: compile the system via build_function, falling back to per-call substitute/value (orders of
 # magnitude slower — the @warn matters). Returns (residual!, eval_count, is_compiled).
 function _nlls_residual_closure(prepared_system, mangled_varlist, label::AbstractString)
 	compiled! = nothing
@@ -81,7 +52,7 @@ function _nlls_residual_closure(prepared_system, mangled_varlist, label::Abstrac
 	return residual!, eval_count, compiled! !== nothing
 end
 
-# Shared 5-frame solver-exception report (Phase D2 dedup — was copied 4×).
+# Five-frame report of an exception thrown inside a solver.
 function _log_solver_exception(label::AbstractString, e, bt)
 	@error "$label failed" exception = (e, bt)
 	println("SOLVER_ERROR: $label threw exception:")
@@ -93,114 +64,16 @@ function _log_solver_exception(label::AbstractString, e, bt)
 	end
 end
 
-function solve_with_nlopt(poly_system, varlist;
-	start_point = nothing,
-	optimizer = NonlinearSolve.LevenbergMarquardt(),
-	polish_only = false,
-	options = Dict())
-
-	# Check if we received Nemo polynomials instead of Symbolics expressions
-	if !isempty(poly_system) && poly_system[1] isa Nemo.QQMPolyRingElem
-		error("solve_with_nlopt received Nemo polynomials instead of Symbolics expressions. This suggests a conversion issue in SI.jl integration.")
-	end
-
-	# Prepare system for optimization
-	prepared_system, mangled_varlist = (poly_system, varlist)
-
-	# Debug controls
-	debug = get(options, :debug, false)
-	jac_mode = get(options, :jacobian, :none)
-
-	# Compiled-or-fallback residual (shared helper; Phase D2 dedup)
-	residual!, res_evals_nlopt, _ = _nlls_residual_closure(prepared_system, mangled_varlist, "solve_with_nlopt")
-
-	# Set up optimization problem
-	n = length(varlist)
-	m = length(prepared_system)  # Number of equations
-	x0 = if isnothing(start_point)
-		randn(n)  # Random initialization if no start point provided
-	else
-		start_point
-	end
-
-	# Debug pre-solve
-	if debug
-		println("[NLOPT] equations=", m, " variables=", n)
-		println("[NLOPT] optimizer=", typeof(optimizer))
-		println("[NLOPT] jacobian_mode=", jac_mode)
-		println("[NLOPT] eltype(x0)=", eltype(x0))
-	end
-
-	# Calculate initial residual
-	initial_residual = zeros(m)
-	residual!(initial_residual, x0, nothing)
-	initial_norm = norm(initial_residual)
-
-	# Create NonlinearLeastSquaresProblem
-	prob = NonlinearLeastSquaresProblem(
-		NonlinearFunction(residual!),
-		x0,
-		nothing,
-	)
-
-	# Set solver options based on polish_only
-	solver_opts = if polish_only
-		(abstol = 1e-12, reltol = 1e-12, maxiters = 1000)
-	else
-		(abstol = 1e-8, reltol = 1e-8, maxiters = 10000)
-	end
-
-	# Merge with user options (only recognized keywords)
-	user_opts = Dict{Symbol, Any}()
-	for (k, v) in options
-		if k in (:abstol, :reltol, :maxiters)
-			user_opts[k] = v
-		end
-	end
-	solver_opts = merge(solver_opts, user_opts)
-
-	# Solve the problem with exception handling
-	sol = try
-		NonlinearSolve.solve(prob, optimizer; solver_opts...)
-	catch e
-		_rethrow_if_interrupt(e)
-		_log_solver_exception("solve_with_nlopt", e, catch_backtrace())
-		return [], mangled_varlist, Dict(), mangled_varlist
-	end
-
-	# Check if solution is valid
-	if SciMLBase.successful_retcode(sol)
-		# Calculate final residual
-		final_residual = zeros(m)
-		residual!(final_residual, sol.u, nothing)
-		final_norm = norm(final_residual)
-
-		improvement = initial_norm - final_norm
-		if debug
-			if improvement > 0
-				println("Optimization improved residual by $(improvement) (from $(initial_norm) to $(final_norm))")
-			else
-				println("Optimization did not improve residual (initial: $(initial_norm), final: $(final_norm))")
-			end
-		end
-
-		# Return all four expected values: solutions, variables, trivial_dict, trimmed_varlist
-		return [sol.u], mangled_varlist, Dict(), mangled_varlist
-	else
-		@warn "Optimization did not converge. RetCode: $(sol.retcode)"
-		return [], mangled_varlist, Dict(), mangled_varlist
-	end
-end
-
-
-
-
 """
 	solve_with_fast_nlopt(poly_system, varlist; kwargs...)
 
-Fast NonlinearLeastSquares solver using compiled symbolic functions.
-Uses Symbolics.build_function to compile the system into efficient Julia code.
-Falls back to substitute/value method if compilation fails.
+Levenberg–Marquardt on the polynomial system from one starting point (random
+unless `start_point` is given), with a ForwardDiff Jacobian. The system is
+compiled with Symbolics.build_function, falling back to substitution if that
+fails. If the iteration limit is reached it retries once with NonlinearSolve's
+`FastShortcutNLLSPolyalg`. A point is returned only when the solver reports
+success; otherwise the solution list is empty. It minimizes the sum of squared
+residuals, so for a system with no solution it can return that minimum.
 """
 function solve_with_fast_nlopt(poly_system, varlist;
 	start_point = nothing,
@@ -215,7 +88,7 @@ function solve_with_fast_nlopt(poly_system, varlist;
 	n = length(mangled_varlist)
 	debug = get(options, :debug, false)
 
-	# Compiled-or-fallback residual (shared helper; Phase D2 dedup)
+	# Compiled residual, or the slow substitution fallback
 	residual!, eval_count, residual_is_compiled = _nlls_residual_closure(prepared_system, mangled_varlist, "solve_with_fast_nlopt")
 
 	# Initial guess and initial residual norm
@@ -302,12 +175,6 @@ function solve_with_fast_nlopt(poly_system, varlist;
 		" solve_ms=", solve_ms,
 		" evals=", eval_count[], ")")
 
-	# If solver failed but improved significantly, accept the improvement as a polished point
-	if (!SciMLBase.successful_retcode(sol)) && (improvement > 0)
-		@warn "Optimization did not fully converge (RetCode=$(sol.retcode)) but improved residual by $(improvement). Returning best-so-far iterate."
-		return [sol.u], mangled_varlist, Dict(), mangled_varlist
-	end
-
 	if SciMLBase.successful_retcode(sol)
 		return [sol.u], mangled_varlist, Dict(), mangled_varlist
 	else
@@ -316,26 +183,6 @@ function solve_with_fast_nlopt(poly_system, varlist;
 	end
 end
 
-
-
-
-
-
-
-
-
-
-"""
-	exprs_to_AA_polys(exprs, vars)
-
-Convert each symbolic expression in `exprs` into a polynomial in an
-AbstractAlgebra polynomial ring in the variables `vars`. This returns
-both the ring `R` and the vector of polynomials in `R`.
-"""
-function round_floats(expr, digits)
-	r = SymbolicUtils.Rewriters.Prewalk(x -> x isa Float64 ? rationalize(x, tol = 1.0/(10^digits)) : x)
-	return r(expr)
-end
 
 function sanitize_vars(varlist)
 	var_names = string.(varlist)
@@ -347,9 +194,8 @@ function sanitize_vars(varlist)
 	# Injective-on-collision: the char-replacement above is lossy (xˍt and x_t
 	# both become x_t), and a collision silently IDENTIFIES two variables in
 	# the HC system — duplicate names pass HC's checks, one slot goes dead, and
-	# positionally-returned values are garbage for the first variable (traced
-	# 2026-08-12 audit). First occurrence keeps the clean name; later ones get
-	# __2, __3, …
+	# positionally-returned values are garbage for the first variable. The first
+	# occurrence keeps the clean name; later ones get __2, __3, …
 	seen = Dict{String, Int}()
 	for i in eachindex(sanitized)
 		s = sanitized[i]
@@ -366,44 +212,6 @@ function sanitize_vars(varlist)
 		end
 	end
 	return sanitized
-end
-
-
-
-
-
-
-
-
-
-
-"""
-	add_random_linear_equation_direct(poly_system, varlist)
-
-Returns a modified polynomial system with an additional random linear equation.
-This tries to lower the dimension by 1, hopefully making the solution set finite.
-
-# Arguments
-- `poly_system`: The system of polynomial equations
-- `varlist`: List of variables in the system
-
-# Returns
-- A new polynomial system with an additional random linear equation
-"""
-function add_random_linear_equation_direct(poly_system, varlist)
-	# Get the number of variables
-	n = length(varlist)
-
-	# Generate random coefficients for the linear equation
-	coeffs = rand(Float64, n)
-
-	# Create the linear equation
-	linear_equation = sum(coeffs[i] * varlist[i] for i in 1:n) - rand(Float64)
-
-	# Add the new equation to the system
-	new_poly_system = [poly_system; linear_equation]
-
-	return new_poly_system
 end
 
 
@@ -522,6 +330,25 @@ function solve_with_hc(poly_system, varlist; options = Dict())
 end
 
 
+"""
+	_saved_system_path(opts, stem) -> String
+
+Where `save_system` writes a file: under `opts.save_filepath`, or else
+`saved_systems/`, named after `stem` and the time, never over an existing file.
+"""
+function _saved_system_path(opts, stem::AbstractString)
+	directory = isempty(opts.save_filepath) ? "saved_systems" : opts.save_filepath
+	mkpath(directory)
+	base = "$(stem)_$(Dates.format(now(), "yyyymmdd-HHMMSS-sss"))"
+	path = joinpath(directory, base * ".jl")
+	copy_number = 1
+	while isfile(path)
+		copy_number += 1
+		path = joinpath(directory, "$(base)_$(copy_number).jl")
+	end
+	return path
+end
+
 
 """
 	save_poly_system(filepath, poly_system, varlist;
@@ -605,29 +432,6 @@ function save_poly_system(filepath, poly_system, varlist;
 	end
 end
 
-"""
-	load_poly_system(filepath)
-
-Loads a polynomial system from a Julia source file.
-
-# Arguments
-- `filepath`: Path to the file to load.
-
-# Returns
-A tuple containing:
-- `poly_system`: The loaded polynomial system.
-- `varlist`: The list of variables.
-"""
-function load_poly_system(filepath)
-	# The file is expected to define `poly_system` and `varlist`
-	loaded_module = @eval Module() begin
-		include($filepath)
-		(poly_system, varlist)
-	end
-	return loaded_module
-end
-
-
 
 # ============================================================================
 # Parameter Homotopy Functions
@@ -658,7 +462,7 @@ function convert_to_hc_format_with_params(poly_system, solve_vars, data_vars)
 
 	# Data vars carry a p_ prefix in HC — which can collide ACROSS lists with a
 	# solve variable literally named p_<something> (e.g. solve var `p_y` vs data
-	# var `y`; 2026-08-12 audit finding). Deduplicate the prefixed data names
+	# var `y`). Deduplicate the prefixed data names
 	# against the solve-name set, then assert global uniqueness.
 	prefixed_data = ["p_" * s for s in sanitized_data]
 	taken = Set{String}(sanitized_solve)
@@ -841,8 +645,8 @@ real discriminant and stall (`terminated_max_steps`).
 """
 function _track_gamma_straight(hc_system, starts, p_start, p_target;
 	show_progress = false, rng = MersenneTwister(0x67a44a01), max_seeds = 5, target_count = length(starts))
-	# Deterministic default rng (postcampaign review P1): all in-package callers
-	# pass rng explicitly; an unseeded default made direct calls run-to-run random.
+	# Deterministic default rng: all in-package callers pass rng explicitly; an
+	# unseeded default made direct calls run-to-run random.
 	ps = ComplexF64.(p_start)
 	pt = ComplexF64.(p_target)
 	best_res = nothing
@@ -1075,7 +879,7 @@ function solve_with_hc_parameterized(poly_system, solve_vars, data_vars, param_v
 				# solutions, so n_accounted ≤ N; bumping the target to the fresh solve's path/endpoint
 				# count (the homotopy path bound ~Bezout/BKK incl. at-infinity — e.g. 393) made
 				# `n_accounted < target` permanently true ⇒ EVERY subsequent point needlessly fresh-solved
-				# (the 15h-cstr blowup; report 2026-06-10). Use the FRESH FINITE count: it raises the
+				# (a 15-hour run on the CSTR model). Use the FRESH FINITE count: it raises the
 				# target only on genuine generic-anchor undercoverage (fresh finds > N real solutions),
 				# the one case where fan-outs of N really are incomplete and should keep fresh-solving.
 				fresh_finite = length(all_solutions)
@@ -1284,12 +1088,12 @@ function evaluate_data_vars_at_point(interpolants, data_vars, DD, measured_quant
 				else
 					# Analytic transformed observables (y ~ _trfn_* / _obs_trfn_*)
 					# legitimately have no data-fitted interpolant — derive the
-					# value in closed form from the observable RHS. (The quoll-era
-					# pipeline named these jets y<k>_<n>, bypassed the trfn check
-					# above, and injected 0.0 here in place of REAL sin/cos
-					# derivative values — 34k hits across cstr/bicycle benchmark
-					# logs. Current naming resolves them at the trfn check; this
-					# branch is defense-in-depth for y-named analytic jets.)
+					# value in closed form from the observable RHS. (An earlier
+					# naming scheme called these jets y<k>_<n>, bypassed the trfn
+					# check above, and injected 0.0 here in place of the real
+					# sin/cos derivative values. Current naming resolves them at
+					# the trfn check; this branch is defense-in-depth for y-named
+					# analytic jets.)
 					rhs_base = replace(string(measured_quantities[obs_idx].rhs), r"\(t\)$" => "")
 					analytic_name = deriv_level == 0 ? rhs_base : string(rhs_base, "_", deriv_level)
 					aval = evaluate_known_trfn_variable(analytic_name, Float64(t_point))

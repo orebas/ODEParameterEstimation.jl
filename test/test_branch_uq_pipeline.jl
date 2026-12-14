@@ -1,4 +1,5 @@
 using ODEParameterEstimation
+using ODEParameterEstimation: InterpolatorMethod
 using ODEParameterEstimation.Examples
 using Test
 using Logging
@@ -29,7 +30,7 @@ end
 		nooutput = true,
 		diagnostics = false,
 		compute_uncertainty = true,
-		interpolators = InterpolatorMethod[InterpolatorAGPUQ],
+		interpolators = InterpolatorMethod[InterpolatorGPUncertainty],
 		auto_filter_interpolators = false,
 		shooting_points = 1,
 		use_parameter_homotopy = false,
@@ -64,7 +65,6 @@ end
 				params = ident.params,
 				infolevel = 0,
 				si_probability = options.si_probability,
-				placeholder_fail_categories = options.si_placeholder_fail_categories,
 			)
 			interpolants = ODEParameterEstimation.create_interpolants(
 				problem.measured_quantities,

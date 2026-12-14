@@ -9,10 +9,9 @@
 # ============================================================================
 
 # Run-scoped state (timing capture flag, timing breakdown, auto-M hand-off,
-# timing sinks) lives on the scoped RunContext (run_context.jl) as of
-# 2026-07-24. The reuse bundle below stays module-global BY DESIGN: it is a
-# cross-run hand-off consumed after the run completes (consensus/benchmark
-# flows via `_last_estimation_reuse()`).
+# timing sinks) lives on the scoped RunContext (run_context.jl). The reuse
+# bundle below stays module-global by design: it is a hand-off for callers that
+# inspect a run after it completes.
 const _LAST_ESTIMATION_REUSE = Ref{Any}(nothing)
 
 function _accumulate_timing!(dict::OrderedDict{Symbol, Float64}, key::Symbol, seconds::Real)
@@ -57,9 +56,6 @@ function with_estimation_timing(f::Function)
 	return _capture_estimation_timing(f)
 end
 
-function _last_estimation_reuse()
-	return _LAST_ESTIMATION_REUSE[]
-end
 
 function _timing_json_value(value)
 	if value === nothing || value isa AbstractString || value isa Bool || value isa Real
@@ -304,7 +300,7 @@ is in the list keeps polynomial-mode users at zero cost.
 """
 function maybe_filter_interpolators_by_noise(list::AbstractVector, pep, opts)
 	!opts.auto_filter_interpolators && return list
-	noise_sensitive_methods = (InterpolatorS2AAAMLE, InterpolatorAAAD, InterpolatorAAADOld)
+	noise_sensitive_methods = (InterpolatorS2AAAMLE, InterpolatorAAA, InterpolatorAAADOld)
 	has_noise_sensitive = any(entry -> entry[1] in noise_sensitive_methods, list)
 	!has_noise_sensitive && return list
 	σ̂ = estimate_relative_noise(pep)
@@ -434,7 +430,6 @@ function _build_algebraic_resolve_candidate(
 	source_shoot_idx,
 	source_interp,
 	source_candidate_index::Int,
-	state_seed_scale::Float64,
 	opts::EstimationOptions;
 	rescue_path::Symbol,
 	parent_candidate_id::Int = 0,
@@ -506,14 +501,7 @@ function _build_algebraic_resolve_candidate(
 				end
 				resolved_from_measurement && continue
 
-				if opts.polish_solutions && opts.t0_state_completion == :seed_for_polish
-					rng = MersenneTwister(UInt(abs(hash((PEP.name, sname, resolve_time_index, collect(values(params_dict)))))))
-					seed_val = (2 * rand(rng) - 1) * state_seed_scale
-					@warn "[RESOLVE-MAP] State $sname missing from the SIAN re-solve output; seeding with $seed_val for polish-assisted rescue"
-					push!(raw_ic, seed_val)
-				else
-					error("State $sname is missing from the SIAN re-solve output and is not directly reconstructible. Refusing to fabricate a fallback value without polish.")
-				end
+				error("State $sname is missing from the SIAN re-solve output and is not directly reconstructible.")
 			end
 		end
 	end
@@ -667,8 +655,8 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 	end
 	_run_ctx_begin_uq!(opts.compute_uncertainty)
 	# Carry the per-analysis HC solver config onto whatever RunContext is bound —
-	# covers direct callers (consensus/benchmark flows) that bypass
-	# analyze_parameter_estimation_problem; no-op when no context is bound.
+	# covers direct callers that bypass analyze_parameter_estimation_problem;
+	# no-op when no context is bound.
 	_run_ctx_set_hc_opts!(opts.hc_threading, opts.hc_compile_mode)
 	# Check input validity
 	_LAST_ESTIMATION_REUSE[] = nothing
@@ -703,7 +691,7 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 			if interpolator_method_to_symbol(first(entry)) == requested_source
 		]
 		isempty(interpolator_list) && throw(ArgumentError(
-			"fixed campaign recipe requested interpolator '$requested_source', but it is absent from the resolved pool",
+			"the selection recipe requests interpolator '$requested_source', which is not in the resolved interpolator list",
 		))
 	end
 
@@ -803,7 +791,6 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 			infolevel = opts.diagnostics ? 1 : 0,
 			si_probability = opts.si_probability,
 			si_fix_strategy = opts.si_fix_strategy,
-			placeholder_fail_categories = opts.si_placeholder_fail_categories,
 			compute_multiplicity = opts.compute_algebraic_multiplicity && isnothing(opts.algebraic_multiplicity),
 		)
 
@@ -847,8 +834,7 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 				end
 			end
 			varlist_template = collect(varset)
-			save_filepath_tpl = joinpath(isempty(opts.save_filepath) ? "saved_systems" : opts.save_filepath, "si_template_$(now()).jl")
-			mkpath(dirname(save_filepath_tpl))
+			save_filepath_tpl = _saved_system_path(opts, "si_template")
 			save_poly_system(save_filepath_tpl, template_equations, varlist_template,
 				metadata = Dict(
 					"timestamp" => string(now()),
@@ -1326,10 +1312,8 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 								good_udict,
 								good_varlist,
 								good_DD;
-								interpolator = interp_func,
 								time_index_set = [point_idx],
 								precomputed_interpolants = interpolants,
-								diagnostics = false,
 								si_template = si_template,
 							)
 						end
@@ -1438,10 +1422,8 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 							good_udict,
 							good_varlist,
 							good_DD;
-							interpolator = interp_func,
 							time_index_set = [point_idx],
 							precomputed_interpolants = interpolants,
-							diagnostics = opts.diagnostics,
 							si_template = si_template,
 						)
 					end
@@ -1453,8 +1435,7 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 				# Optional: save system for debugging (mirror classic flow behavior)
 				if opts.save_system
 					# Save the instantiated polynomial system for this shooting point
-					save_filepath = joinpath(isempty(opts.save_filepath) ? "saved_systems" : opts.save_filepath, "system_point_$(point_idx)_$(now()).jl")
-					mkpath(dirname(save_filepath))
+					save_filepath = _saved_system_path(opts, "system_point_$(point_idx)")
 					save_poly_system(
 						save_filepath,
 						final_target,
@@ -1486,12 +1467,7 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 				end
 
 				# Solve for this point
-				solver_options = Dict(
-					:debug_solver => opts.debug_solver,
-					:debug_cas_diagnostics => opts.debug_cas_diagnostics,
-					:debug_dimensional_analysis => opts.debug_dimensional_analysis,
-				)
-				solutions, hc_vars, trivial_dict, trimmed_vars = system_solver(final_target, final_varlist_point; options = solver_options)
+				solutions, hc_vars, trivial_dict, trimmed_vars = system_solver(final_target, final_varlist_point)
 				_t_standard_point_elapsed = time() - _t_standard_point_start
 				_accumulate_timing!(single_point_system_seconds_by_source, interp_sym, _t_standard_point_elapsed)
 
@@ -1592,8 +1568,8 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 					end
 				catch e
 					_rethrow_if_interrupt(e)
-					# Ungated (postcampaign review P1): a systematically failing template
-					# build must not be invisible at default verbosity.
+					# Ungated: a systematically failing template build must not be
+					# invisible at default verbosity.
 					@warn "[MULTIPOINT] Template build failed" exception = e maxlog = 10
 					nothing
 				end
@@ -1755,8 +1731,7 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 								# Project: extract only the components matching single-point vars.
 								# Unmapped vars are NaN (NEVER 0.0 — a fabricated value enters the
 								# candidate pool as plausible data; the downstream finite guards
-								# reject NaN cleanly). Postcampaign review P0#3, same class as
-								# the Phase-C data-evaluator fixes.
+								# reject NaN cleanly).
 								projected = Float64[idx > 0 ? sol[idx] : NaN for idx in mp_to_sp]
 								push!(interp_solutions, projected)
 								push!(interp_time_indices, evals[pidx].time_indices[1])
@@ -1798,8 +1773,8 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 			# interp_solutions is empty, so accumulation below appends nothing
 		end  # end try/catch for interpolator
 
-			# A fixed multipoint campaign targets only roots of that exact
-			# multipoint recipe. Single-point solves above are retained internally
+			# A fixed multipoint recipe targets only roots of that exact
+			# multipoint system. Single-point solves above are retained internally
 			# because their variable ordering is the production projection contract,
 			# but they cannot enter ranking or become the reported estimator.
 			if selection_recipe isa FixedMultipointRecipe
@@ -1863,7 +1838,7 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 			solution_mp_time_indices = solution_mp_time_indices,
 			solution_mp_combo_indices = solution_mp_combo_indices,
 			solution_uq_artifacts = solution_uq_artifacts,
-			# Phase B: explicit MTK→jet-0 template map (built at SI template
+			# Explicit MTK→jet-0 template map (built at SI template
 			# construction; see si_equation_builder.jl). Consumed by
 			# process_estimation_results so SI-workflow lookups hit the exact
 			# template variable instead of guessing names.
@@ -1929,12 +1904,6 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 				end
 
 				resolved_candidates = ParameterEstimationResult[]
-				data_scale_vals = Float64[]
-				for (k, v) in PEP.data_sample
-					k == "t" && continue
-					append!(data_scale_vals, abs.(Float64.(v)))
-				end
-				state_seed_scale = isempty(data_scale_vals) ? 1.0 : max(1.0, maximum(data_scale_vals))
 				for (params_dict, indices) in values(unique_param_sets)
 					# Build known_param_dict for parameter substitution
 					known_param_dict = OrderedDict{Any, Float64}(k => Float64(v) for (k, v) in params_dict)
@@ -1959,7 +1928,6 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 								si_template = si_template,
 								time_index = 1,
 								diagnostics = opts.diagnostics,
-								placeholder_fail_categories = opts.si_placeholder_fail_categories,
 								compute_multiplicity = opts.compute_algebraic_multiplicity && isnothing(opts.algebraic_multiplicity),
 							)
 						end
@@ -1992,7 +1960,6 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 										si_template = si_template,
 										time_index = source_shoot_idx,
 										diagnostics = opts.diagnostics,
-										placeholder_fail_categories = opts.si_placeholder_fail_categories,
 										compute_multiplicity = opts.compute_algebraic_multiplicity && isnothing(opts.algebraic_multiplicity),
 									)
 								end
@@ -2014,8 +1981,8 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 
 					if !isempty(state_solutions)
 						for (state_sol_idx, state_sol) in enumerate(state_solutions)
-							# Skip-on-failure: when t0_state_completion=:strict and the
-							# resolve template doesn't include some MTK unknown (typically
+							# Skip-on-failure: when the resolve template doesn't
+							# include some MTK unknown (typically
 							# because a candidate's parameters make a state unobservable —
 							# e.g. a coupling parameter near zero), _build_algebraic_resolve_candidate
 							# throws "missing from the SIAN re-solve output". Skip that candidate
@@ -2034,7 +2001,6 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 									source_shoot_idx,
 									source_interp,
 									first(indices),
-									state_seed_scale,
 									opts;
 									rescue_path = resolve_time_index == 1 ? :algebraic_resolve_t0 : :algebraic_resolve_shoot,
 									parent_candidate_id = base_identity.candidate_id,
@@ -2055,108 +2021,8 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 							push!(resolved_candidates, candidate)
 						end
 					else
-						if opts.polish_solutions && opts.t0_state_completion == :seed_for_polish
-							if !opts.nooutput
-								println("  HC re-solve found no solutions; generating polish seed from fixed parameters plus explicit/seeded ICs")
-							end
-							unknown_syms = ModelingToolkit.unknowns(PEP.model.system)
-							raw_ic = Float64[]
-							representative_assignments = OrderedDict{Num, Float64}()
-							provenance_notes = Symbol[:partial_algebraic_resolve]
-							append!(provenance_notes, resolve_result.notes)
-							resolve_result.used_cascading && push!(provenance_notes, :cascading_substitution)
-							for s in unknown_syms
-								sname = replace(string(s), "(t)" => "")
-								if startswith(sname, "_trfn_")
-									t0 = Float64(_initial_time(PEP.data_sample))
-									trfn_val = evaluate_trfn_template_variable(sname, t0)
-									isnothing(trfn_val) && error("Failed to reconstruct analytical _trfn_ state $sname at t=$t0")
-									push!(raw_ic, trfn_val)
-									continue
-								end
-
-								resolved_from_measurement = false
-								for mq in PEP.measured_quantities
-									mq_rhs = Symbolics.diff2term(mq.rhs)
-									if isequal(mq_rhs, s)
-										mq_key = replace(string(mq.lhs), "(t)" => "")
-										if haskey(PEP.data_sample, mq_key)
-											push!(raw_ic, Float64(PEP.data_sample[mq_key][1]))
-											resolved_from_measurement = true
-											break
-										end
-									end
-								end
-								if resolved_from_measurement
-									continue
-								end
-
-								representative_value = apply_representative_assignment!(
-									representative_assignments,
-									provenance_notes,
-									s,
-									:state,
-									setup_data.all_unidentifiable,
-								)
-								if !isnothing(representative_value)
-									push!(raw_ic, representative_value)
-									continue
-								end
-
-								rng = MersenneTwister(UInt(abs(hash((PEP.name, sname, collect(values(params_dict)), :hc_resolve_seed)))))
-								seed_val = (2 * rand(rng) - 1) * state_seed_scale
-								@warn "[RESOLVE-SEED] State $sname unresolved after failed HC re-solve; seeding with $seed_val for polish-assisted rescue"
-								push!(raw_ic, seed_val)
-							end
-
-							raw_sol = raw_ic
-							# Parameter block in CURRENT (MTK) order — the convention
-							# process_raw_solution decodes; the states above (raw_ic)
-							# are already MTK-ordered (unknown_syms). Was
-							# original_parameters: a MIXED-convention vector
-							# (postcampaign review P0#1).
-							append!(raw_sol, Float64[params_dict[p] for p in ModelingToolkit.parameters(PEP.model.system)])
-
-							ordered_s, ordered_p, ode_solution, err = _with_detailed_timing_context(:algebraic_resolve_seeded_candidate) do
-								process_raw_solution(
-									raw_sol, PEP.model, PEP.data_sample, PEP.solver,
-									abstol = opts.abstol, reltol = opts.reltol,
-								)
-							end
-
-							candidate = ParameterEstimationResult(
-								ordered_p, ordered_s,
-								Float64(_initial_time(PEP.data_sample)),
-								err, nothing,
-								length(PEP.data_sample["t"]),
-								Float64(_initial_time(PEP.data_sample)),
-								OrderedDict{Num, Float64}(k => Float64(v) for (k, v) in good_udict),
-								setup_data.all_unidentifiable, ode_solution,
-							)
-							candidate.return_code = :algebraic_resolve_seeded
-							candidate.provenance = ResultProvenance(
-								primary_method = :algebraic,
-								interpolator_source = source_interp,
-								rescue_path = :algebraic_resolve_seeded,
-								source_shooting_index = source_shoot_idx,
-								source_candidate_index = first(indices),
-								post_polish_error = err,
-								representative_assignments = representative_assignments,
-								; si_template_lineage_kwargs(setup_data.si_template)...,
-								notes = unique(provenance_notes),
-							)
-							set_result_estimator_identity!(candidate;
-								estimator_kind = :state_resolve,
-								data_scope = :derived,
-								time_indices = Int[1],
-								time_values = Float64[_initial_time(PEP.data_sample)],
-								interpolator_source = source_interp,
-								parent_candidate_ids = Int[base_identity.candidate_id],
-							)
-							sync_result_contract!(candidate)
-							push!(resolved_candidates, candidate)
-						elseif opts.diagnostics
-							@warn "[RESOLVE] HC re-solve with fixed parameters found no state solutions at t0; leaving blown candidates unchanged because polish-assisted rescue is disabled."
+						if opts.diagnostics
+							@warn "[RESOLVE] HC re-solve with fixed parameters found no state solutions at t0; leaving blown candidates unchanged."
 						end
 					end
 				end
@@ -2208,8 +2074,8 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 
 		# PHASE: Synthesize aggregate candidates (default on; opt-out via opts.synthesize_aggregate_candidates=false).
 		# Per-component median/mean/trim25 of SP and MP candidates (Categories B/C/A/D);
-		# tagged with provenance.source_type = :synthesized_aggregate. Sidecar log at
-		# artifacts/diagnostics/<model>/synthesis_log.csv.
+		# tagged with provenance.source_type = :synthesized_aggregate. With
+		# diagnostics = true, a sidecar log goes to artifacts/diagnostics/<model>/synthesis_log.csv.
 		if opts.synthesize_aggregate_candidates && !isempty(solved_res)
 			solved_res = _record_phase!(phase_stats, opts, "Synthesize aggregates") do
 				try
@@ -2243,10 +2109,9 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 						# Draw on unit scale and clamp into bounds when present — uniform-in-bounds
 						# under ±1e9 default bounds almost always blows up the ODE and Optim 2's
 						# Fminbox hard-errors on the resulting NaN initial mu.
-						# Seeded per problem (postcampaign review P1): unseeded draws made
-						# this terminal rescue a per-session coin flip — the same class as
-						# the direct-opt canary flake (ddb06b4). Hash-derived like the
-						# RESOLVE-SEED pattern above.
+						# Seeded per problem: unseeded draws made this terminal rescue a
+						# per-session coin flip. Hash-derived like the RESOLVE-SEED pattern
+						# above.
 						_draw_rng = MersenneTwister(UInt(abs(hash((PEP.name, :direct_opt_fallback_seed)))))
 						_draw = scale -> begin
 							raw = scale .* randn(_draw_rng, p_size)
@@ -2390,12 +2255,10 @@ function optimized_multishot_parameter_estimation(PEP::ParameterEstimationProble
 		end
 	end
 
-	# Non-SI-template path (use_si_template=false) archived 2026-06-10 →
-	# deprecated/multishot_legacy.jl (postcampaign review P2). It had zero callers
-	# and crashed anyway on undefined `use_adaptive_id` / `process_single_solution`.
-	# The SI-template branch above always returns; reaching here means it was
-	# explicitly disabled.
-	error("optimized_multishot_parameter_estimation: use_si_template=false is no longer supported — the non-SI-template path was archived to deprecated/multishot_legacy.jl. Use the default use_si_template=true.")
+	# The non-SI-template path (use_si_template=false) was removed: it had no
+	# callers and no longer worked. The SI-template branch above always returns;
+	# reaching here means it was explicitly disabled.
+	error("optimized_multishot_parameter_estimation: use_si_template=false is no longer supported. Use the default use_si_template=true.")
 end
 
 # Export the main function

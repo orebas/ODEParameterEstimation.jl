@@ -1,15 +1,16 @@
-# EstimationOptions.seed (2026-10-05): seeded sampling and estimation repeat
+# EstimationOptions.seed: seeded sampling and estimation repeat
 # exactly and leave the caller's default RNG where it was; with no seed the
 # package draws from the caller's RNG, as it always has.
 
 using ODEParameterEstimation
+using ODEParameterEstimation: optimized_multishot_parameter_estimation, validate_options
 using ODEParameterEstimation.Examples
 using Logging
 using Random
 using Test
 
 const _SEED_OPTS = (;
-	datasize = 31, interpolators = [InterpolatorAAAD], use_parameter_homotopy = false,
+	datasize = 31, interpolators = [InterpolatorAAA], use_parameter_homotopy = false,
 	nooutput = true, diagnostics = false, save_system = false, polish_solutions = false,
 )
 

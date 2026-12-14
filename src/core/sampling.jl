@@ -56,9 +56,9 @@ end
 
 function add_synthetic_noise(data::OrderedDict, noise_level::Float64, noise_model::Symbol)
 	noise_level <= 0 && return data
-	if noise_model in (:relative, :multiplicative)
+	if noise_model == :relative
 		return add_relative_noise(data, noise_level)
-	elseif noise_model in (:additive, :homoskedastic, :additive_homoskedastic)
+	elseif noise_model == :additive
 		return add_additive_noise(data, noise_level)
 	elseif noise_model == :none
 		return data
@@ -89,17 +89,15 @@ function validate_sampled_trajectory!(
 	model::ModelingToolkit.AbstractSystem,
 	measured_data::Vector{ModelingToolkit.Equation},
 	solution_true,
-	requested_points::Int,
+	sampling_times::AbstractVector,
 )
-	returned_points = OrderedDict{String, Int}()
-	for measurement in measured_data
-		symbol = Num(measurement.rhs)
-		returned_points[string(symbol)] = length(solution_true[symbol])
-	end
-
-	if !SciMLBase.successful_retcode(solution_true) || any(values(returned_points) .!= requested_points)
+	# The samples are read from the finished solution, so it has to reach the
+	# last sample time.
+	covered = isempty(solution_true.t) ? 0 : count(<=(last(solution_true.t)), sampling_times)
+	if !SciMLBase.successful_retcode(solution_true) || covered < length(sampling_times)
+		returned_points = OrderedDict{String, Int}(string(Num(m.rhs)) => covered for m in measured_data)
 		model_name = string(ModelingToolkit.getname(model))
-		throw(SamplingFailureError(model_name, solution_true.retcode, requested_points, returned_points))
+		throw(SamplingFailureError(model_name, solution_true.retcode, length(sampling_times), returned_points))
 	end
 
 	return nothing
@@ -114,20 +112,19 @@ function sample_data(model::ModelingToolkit.AbstractSystem,
 	p_true,
 	u0,
 	num_points::Int;
-	uneven_sampling = false,
 	uneven_sampling_times = Vector{T}(),
 	solver = package_wide_default_ode_solver, inject_noise = false, mean_noise = 0,
 	stddev_noise = 1, abstol = 1e-14, reltol = 1e-14) where {T <: Number}
-	if uneven_sampling
-		if length(uneven_sampling_times) == 0
-			error("No uneven sampling times provided")
-		end
+	if !isempty(uneven_sampling_times)
 		if length(uneven_sampling_times) != num_points
 			error("Uneven sampling times must be of length num_points")
 		end
 		sampling_times = uneven_sampling_times
+		# The initial conditions hold at the first sample, as the estimator reads them.
+		time_span = [first(sampling_times), last(sampling_times)]
 	else
 		sampling_times = range(time_interval[1], time_interval[2], length = num_points)
+		time_span = time_interval
 	end
 	# Get parameters in the correct order from the model
 	ordered_params = [p_true[p] for p in ModelingToolkit.parameters(model)]
@@ -143,11 +140,13 @@ function sample_data(model::ModelingToolkit.AbstractSystem,
 				Dict()
 			else
 				Dict(ModelingToolkit.parameters(sys) .=> ordered_params)
-			end), time_interval)
-	solution_true = ModelingToolkit.solve(problem, solver,
-		saveat = sampling_times;
-		abstol, reltol)
-	validate_sampled_trajectory!(model, measured_data, solution_true, num_points)
+			end), time_span)
+	# Solve once, then read the samples from the finished solution. A value
+	# saved while solving (`saveat`) is interpolated with the integrator's step
+	# length, which can be wrong on a step shortened to end the interval
+	# (SciML/OrdinaryDiffEq.jl#4655).
+	solution_true = ModelingToolkit.solve(problem, solver; abstol, reltol)
+	validate_sampled_trajectory!(model, measured_data, solution_true, sampling_times)
 
 	#if false # Plot state variables
 	#	states = ModelingToolkit.unknowns(model)
@@ -160,8 +159,8 @@ function sample_data(model::ModelingToolkit.AbstractSystem,
 	#	end
 	#end
 
-	data_sample = OrderedDict{Union{String, Num}, Vector{T}}(Num(v.rhs) => solution_true[Num(v.rhs)]
-											  for v in measured_data)
+	data_sample = OrderedDict{Union{String, Num}, Vector{T}}(
+		Num(v.rhs) => solution_true(sampling_times; idxs = Num(v.rhs)).u for v in measured_data)
 	if inject_noise
 		for (key, sample) in data_sample
 			data_sample[key] = sample + randn(num_points) .* stddev_noise .+ mean_noise
@@ -188,11 +187,15 @@ The options that matter here are:
 - `time_interval`: `[start, stop]`; the points are evenly spaced over it. An
   example model from `ODEParameterEstimation.Examples` has an interval of its
   own, which the keyword form uses when you give none.
-- `uneven_sampling` and `uneven_sampling_times`: use these time points instead.
+- `uneven_sampling_times` (experimental): if not empty, use these time points
+  instead of `time_interval`. There must be `datasize` of them, in increasing
+  order. The initial conditions are the values at the first of them.
 - `noise_level` and `noise_model`: add Gaussian noise. `:additive` uses a
   standard deviation of `noise_level` times the mean absolute value of each
-  series; `:relative` scales each value by `1 + noise_level * randn()`.
-- `ode_solver`: the ODE solver for the simulation.
+  series; `:relative` scales each value by `1 + noise_level * randn()`;
+  `:none` adds none.
+- `ode_solver`, `abstol`, `reltol`: the ODE solver and tolerances for the
+  simulation. The returned problem keeps `ode_solver` as its solver.
 - `seed`: with an integer, the noise is the same on every call and the caller's
   default RNG is left untouched. With `nothing` (the default), noise is drawn
   from the caller's default RNG, so `Random.seed!` controls it.
@@ -236,8 +239,9 @@ function _sample_problem_data(problem::ParameterEstimationProblem, opts::Estimat
 		problem.ic,
 		opts.datasize,
 		solver = opts.ode_solver,
-		uneven_sampling = opts.uneven_sampling,
-		uneven_sampling_times = opts.uneven_sampling_times)
+		uneven_sampling_times = opts.uneven_sampling_times,
+		abstol = opts.abstol,
+		reltol = opts.reltol)
 
 	# Add noise if requested
 	data = add_synthetic_noise(clean_data, opts.noise_level, opts.noise_model)

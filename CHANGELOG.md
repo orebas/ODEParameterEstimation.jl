@@ -1,8 +1,248 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (2026-10-22)
 
-### The final refinement works again — 2026-10-13
+The first registered release. It needs Julia 1.12 or later.
+
+Before registration the package was installed from GitHub. The entries below
+list what changed from those development versions, newest first; read them if
+you used one. From 1.0.0 on, releases follow semantic versioning for the
+documented API: the exported names, the names marked `public`, and the options
+that are not marked experimental.
+
+### Lighter to install
+
+- The package depends on OrdinaryDiffEqVerner and OrdinaryDiffEqRosenbrock,
+  the two solver packages its default solver `AutoVern9(Rodas5P())` comes
+  from, in place of all of OrdinaryDiffEq. An install has six fewer packages
+  to compile, and four fewer ModelingToolkit extensions, which were compiled
+  only because those packages were there. Results are unchanged. To pass
+  another solver in the options, load its package yourself, as before.
+- The General registry's install check, which sets `JULIA_REGISTRYCI_AUTOMERGE`,
+  skips the estimation that runs while the package is precompiled. The check
+  precompiles the package and its dependencies on two Julia versions within an
+  hour, and that estimation was most of this package's share of the time. The
+  check asks only whether the package loads, which the estimation cannot
+  change. Everywhere else it runs as before.
+
+### Two-point systems are chosen the same way on every Julia version
+
+- The step that builds two-point systems (equations at two time points that
+  share the parameters) lists its unknowns sorted by name. It used the order
+  Symbolics returns them in, which follows hash values that changed in Julia
+  1.13.2, and its rank checks assign their random points by position in that
+  list, so the system it chose depended on the Julia version. On Julia 1.13.2
+  `biohydrogenation` got a two-point system with 255 roots, whose solves took
+  hours; it now gets one with 31 roots, at derivative order 3, on every
+  version. On 1.13.1 the same accident skipped the step for this model, so
+  its estimate now takes longer there.
+- The other checks that use random points tie each value to a variable's name
+  in the same way: the check of each two-point and single-point system at the
+  data, and the choice of which undetermined parameter is fixed to 1.
+- Ctrl-C now stops an estimate when it arrives while HomotopyContinuation
+  tracks paths in tasks. It came wrapped in a `TaskFailedException`, which the
+  check for an interrupt did not look inside.
+
+### Simulated data are read from the finished solution
+
+- `sample_problem_data` now solves the model once and reads the samples from
+  the finished solution. It used to save them while solving, and
+  OrdinaryDiffEq can interpolate a value saved inside the last step with the
+  wrong step length when `AutoVern9(Rodas5P())` switches methods on that step
+  ([SciML/OrdinaryDiffEq.jl#4655](https://github.com/SciML/OrdinaryDiffEq.jl/issues/4655)).
+  On Julia 1.13.2 one sample of a test model came out 0.2% off. The other
+  samples are the same up to rounding.
+
+### Documentation checked against these changes
+
+- `print_options`, and so the way `EstimationOptions` values print, covers
+  every option. It left out about a third of them, so a changed
+  `branch_top_k`, for example, did not show.
+- The docstrings of the uncertainty types and functions, and of
+  `ResultProvenance`, say in plain words what their fields mean.
+- The manual and docstrings now say that `sample_problem_data` makes its
+  `ode_solver` the problem's solver; that `estimate` leaves out the states the
+  package adds for inputs such as `sin(c * t)`, which
+  `analyze_parameter_estimation_problem` keeps; that the error statistics
+  leave out the quantities the data cannot determine; that the fit error is
+  measured on rescaled data; and that bounds cannot yet be used with inputs
+  such as `sin(c * t)`.
+
+### Options for old or research-only behaviour removed
+
+- Removed `rank_strategy` and `cluster_method`. Results are ranked by fit
+  error and clustered as before by default; the alternatives were kept only
+  to reproduce older runs.
+- Removed `t0_state_completion`. Its `:seed_for_polish` value filled in
+  states with random starting values when recovering them failed; it was
+  never tested. The default behaviour is unchanged.
+- Removed `dump_raw_candidates_path`, `dump_polished_path` and
+  `si_placeholder_fail_categories`, which were tools for studying the method.
+- Removed `heartbeat`. With `nooutput = false` the stage lines are printed as
+  before; `progress = true` prints them on their own.
+- Removed `uneven_sampling`. A non-empty `uneven_sampling_times` now selects
+  uneven sampling by itself.
+- Fixed: with `uneven_sampling_times`, the model was simulated only over
+  `time_interval`, so later sample times failed, and the initial conditions
+  were applied at the start of `time_interval`. It is now simulated from the
+  first sample time to the last, with the initial conditions at the first.
+
+### A plain `Dict` of data is accepted again
+
+- The nine-field `ParameterEstimationProblem` constructor accepts the data as
+  a plain `Dict` keyed by `"t"` and the measured right-hand sides, as its
+  docstring says. Since the `ObservationData` change of 2026-09-10 it raised a
+  `MethodError` unless the data was already an `OrderedDict` of the exact
+  type.
+
+### Options that did nothing removed
+
+- Removed the options `debug_solver`, `debug_cas_diagnostics` and
+  `debug_dimensional_analysis`, which nothing read, and `gp_s3_refinement`,
+  which was deprecated.
+- `noise_model` accepts `:additive`, `:relative` and `:none`. Four synonyms
+  for the first two are no longer accepted.
+- `sample_problem_data` uses `abstol` and `reltol` when it simulates the
+  model. It used 1e-14, the default of both, whatever they were set to.
+- The docstring of `analyze_parameter_estimation_problem` says which fields of
+  its `analysis` value are supported.
+- `?EstimationOptions` marks each option that is experimental. They are
+  mostly the tuning of equation construction, homotopy tracking, clustering,
+  ranking and refinement, the sensitivity seeds, and everything to do with
+  uncertainty, along with a few others such as `uneven_sampling_times` and
+  `profile_phases`. These may change or be removed in a minor release; the
+  others change only in a major release. `use_si_template`, which has no
+  effect, is among them.
+
+### Fewer exported names, and clearer ones
+
+- `using ODEParameterEstimation` now brings in 28 names instead of 190:
+  - setting up: `ParameterEstimationProblem`, `create_ordered_ode_system`,
+    `sample_problem_data`, `ObservationData`, `ObservationSeries`,
+    `observation_times`
+  - estimating: `estimate`, `analyze_parameter_estimation_problem`,
+    `EstimationOptions`
+  - option values: `SolverHC`, `SolverTrustRegion`,
+    `SolverLevenbergMarquardt`, `FlowStandard`, `FlowDirectOpt`,
+    `PolishLeastSquares`, `PolishBFGS`, `PolishLBFGS`, `InterpolatorAAA`,
+    `InterpolatorGP`, `InterpolatorGPUncertainty`, `InterpolatorCustom`
+  - results and errors: `ParameterEstimationResult`, `UncertaintyReport`,
+    `UncertaintyUnavailable`, `print_uncertainty_results`,
+    `UnsupportedModelClassError`, `UnsupportedDerivativeOrderError`,
+    `SamplingFailureError`
+- Marked `public` but not exported, so written with the module name:
+  `Examples`, the option types (`InterpolatorMethod` and the others),
+  `OrderedODESystem`, `ResultProvenance`, `AbstractUQOutcome`,
+  `UncertaintyError`, `uq_reliability`, `UQReliabilityAssessment`,
+  `merge_options`, `validate_options` and `print_options`.
+- Everything else is internal. It can still be reached as
+  `ODEParameterEstimation.name` or imported by name, but it may change in any
+  release. This covers the individual curve-fit and solver functions, the
+  stages of the estimation, the uncertainty internals, the result bookkeeping
+  helpers, the noise helpers, the constants, `PolishFastLMBoundedLog`,
+  `PolishNewtonTrust` (the old default for refinement), and the curve fits
+  other than the four exported. The default list of curve fits is
+  unchanged.
+- Renamed, so that each says what it does:
+
+  | Old | New |
+  |---|---|
+  | `SolverFastNLOpt` | `SolverLevenbergMarquardt` |
+  | `SolverRobust` | `SolverTrustRegion` |
+  | `PolishLSOBoundedLog` | `PolishLeastSquares` |
+  | `InterpolatorAAAD` | `InterpolatorAAA` |
+  | `InterpolatorAGPRobust` | `InterpolatorGP` |
+  | `InterpolatorAGPUQ` | `InterpolatorGPUncertainty` |
+  | `UQUnavailable` | `UncertaintyUnavailable` |
+  | `UQComputationError` | `UncertaintyError` |
+
+- Removed `InterpolatorS3SE`, `InterpolatorS3RQ`, `InterpolatorS3SEpRQ` and
+  `InterpolatorS3SExRQ`. They were marked deprecated and did what the
+  `InterpolatorS3Adapt` values do.
+
+### Equation building trimmed
+
+- `construct_equation_system_from_si_template` now requires `si_template`,
+  `precomputed_interpolants` and `time_index_set`, and no longer takes
+  `interpolator` or `diagnostics`. Every caller already passed a template and
+  interpolants, so the code that built them was never used.
+  `instantiate_si_template_equations` no longer takes `diagnostics`; nothing
+  passed it through from the options, so its output never appeared.
+- Removed the debugging output switched on by the environment variable
+  `BIOH_MWE_CAPTURE`.
+
+### `diagnose` moved to the `research` branch
+
+- Removed `diagnose` and everything only it used: `diagnose_derivative_accuracy`,
+  `diagnose_polynomial_system`, `diagnose_sensitivity`, the error budget
+  (`compute_error_budget`, `compute_multipoint_error_budget`), the HTML
+  diagnostic report and its plots, `physicalize_uncertainty_report`, and the
+  report types `DiagnosticReport`, `ComprehensiveDiagnosticReport`,
+  `DerivativeAccuracyReport`, `PolynomialFeasibilityReport`,
+  `SensitivityReport`, `MultipointDiagnosticAnalysis`, `ErrorBudgetEntry`,
+  `ErrorBudgetReport`, `EstimationResultsReport`, `BacksolveUQReport`,
+  `ParameterSpreadEntry` and `CrossSolutionSpread`. `diagnose` compares the
+  interpolated derivatives with exact ones computed from the true parameter
+  values, so it works only on simulated problems; it is a tool for developing
+  the method and stays on the `research` branch. The uncertainty report
+  (`compute_uncertainty = true`) is unchanged.
+- Removed the `point_hint` option. Estimation never read it.
+- Everything removed is in the history at commit `35d9a73`.
+
+### One Levenberg–Marquardt solver
+
+- Removed `SolverNLOpt` and `solve_with_nlopt`. They did what
+  `SolverFastNLOpt` does (Levenberg–Marquardt from one starting point) without
+  its Jacobian or retry. The local solvers left are `SolverFastNLOpt` and
+  `SolverRobust`; both are now tested by estimating a model.
+- `SolverFastNLOpt` returns a point only when the solver converged. It used to
+  return a point that had not converged whenever the residual had gone down.
+- `solve_with_robust` returns the same shape of result when it finds nothing
+  as when it finds something.
+
+### Small corrections found by new tests
+
+- `polish_maxtime` of zero or less is now rejected. It used to draw a warning
+  that promised the default of 3600 s, which was never applied, and the two
+  refinement paths then read it differently. Use `Inf` for no limit.
+- `validate_options` returns `false` when `opt_lb` and `opt_ub` have
+  different lengths. It used to throw a `DimensionMismatch`.
+- `uneven_sampling_times` must have `datasize` entries in increasing order, and `validate_options` says so before any
+  sampling starts.
+- Files written by `save_system` are named without colons, so they can be
+  stored on Windows, and a second file in the same millisecond no longer
+  overwrites the first.
+
+### Unused code removed
+
+- Removed functions that nothing in the package calls. Some were research
+  tools, which remain on the `research` branch: the alternative ways of
+  choosing time points for the multipoint system
+  (`select_time_point_pairs` and its `_gp_quality`, `_sensitivity` and
+  `_homotopy_probed` variants, `select_time_points_by_conditioning`), the
+  sensitivity-aware equation stripping behind the `strip_strategy` keyword of
+  `build_multipoint_template`, `diagnose_model` with
+  `compute_cross_solution_spread`, and `agp_gpr` (`agp_gpr_robust` and
+  `agp_gpr_uq` remain).
+- Removed the Fourier interpolator (`InterpolatorFourierAdaptive`,
+  `fourier_adaptive`, `FourierApprox`).
+- Removed the Matérn-5/2 kernel and its four interpolators
+  (`InterpolatorAGPRobustMatern52`, `InterpolatorS3Matern52`,
+  `InterpolatorS3AdaptMatern52`, `InterpolatorS3BICMatern52`). A Matérn-5/2
+  fit is only four times differentiable at the data points, where the
+  estimator takes higher derivatives; the plain GP one returned NaN for the
+  first derivative there.
+- Removed exported helpers that nothing used: `calculate_observable_derivatives`,
+  `joint_derivative_covariance_cross_time`, `print_stats_table`,
+  `sigma_d_diagonal`, `s3_symbol`, `is_gp_interpolator`,
+  `is_matern_interpolator`, `configure_logging`, `log_matrix`,
+  `log_equations` and `log_dict`, and about twenty internal ones.
+- The package no longer sets the global logger. It only ever did so while it
+  was being precompiled, so a session never saw it, and the `ODEPE_DEBUG`
+  variable that controlled it had no effect.
+- Everything removed is in the history at commit `784d865`.
+
+### The final refinement works again
 
 - Since the precompile step was added on 2026-10-06, the final refinement of
   a default `estimate` did nothing: it ran, failed inside, and returned the
@@ -21,7 +261,7 @@
 - A test estimates a model in a newly started Julia process and checks that
   the refinement was applied.
 
-### The example models move to a submodule — 2026-10-13
+### The example models move to a submodule
 
 - The ready-made models are now in `ODEParameterEstimation.Examples`, and the
   package no longer exports them. Write `using ODEParameterEstimation.Examples`
@@ -83,7 +323,7 @@
   `crauste`, `sirsforced` and `receptor_subtypes`. Their docstrings say so.
 - Everything removed here is in the history at commit `fadccc6`.
 
-### One polynomial system for a model, whatever the data — 2026-10-06
+### One polynomial system for a model, whatever the data
 
 - Column scales now reach HomotopyContinuation as parameters of the polynomial
   system. They were numbers written into its coefficients, so every
@@ -96,10 +336,10 @@
   session is about 20 s shorter, and repeat runs are as fast as before.
 - The scale values and the equations are unchanged, and only unknowns that can
   be scaled get a scale parameter. A seeded run of the README example or of
-  `simple()` returns exactly the values it returned before. On the built-in
+  `harmonic_oscillator()` returns exactly the values it returned before. On the built-in
   `lotka_volterra()` the values differ in the 14th digit.
 
-### A default estimation runs while the package is precompiled — 2026-10-06
+### A default estimation runs while the package is precompiled
 
 - Precompiling the package now estimates a small model with default options,
   so that most of what `estimate` needs is compiled before the first call.
@@ -115,14 +355,14 @@
   package. Nothing is carried over now, and a test checks a freshly loaded
   package.
 
-### Small corrections — 2026-10-06
+### Small corrections
 
 - `?EstimationOptions` said that `opt_maxiters` limits the terminal fallback.
   It limits `FlowDirectOpt` only. The fallback is limited by `polish_maxiters`
   and `polish_maxtime`.
 - The direct optimizer is LBFGS. Two docstrings and a message said BFGS.
 
-### Citation files — 2026-10-06
+### Citation files
 
 - Add `CITATION.cff`, which GitHub reads for its "Cite this repository"
   button, and `CITATION.bib`, with BibTeX entries for the two papers and for
@@ -130,30 +370,14 @@
 - Add `.zenodo.json`, which describes the software to Zenodo when a release is
   archived there.
 
-## 1.0.0 — registration candidate, 2026-10-05
-
-This is the intended first registered release. Earlier source-install users
-should review the development-snapshot changes below. Registration and tagging
-are separate from preparing this candidate.
-
-### Release preparation
-
-- Check high derivatives of the optimized noiseless GP against its analytic
-  generating curve, with measured BLAS portability budgets. Retain strict
-  fixed-parameter upstream contracts and noisy-fit comparisons.
-- Record numerical-runtime metadata and preserve resolved CI manifests.
-- Build a split reference for the exported API with Documenter 1.19.
-- Prepare the `ODEParameterEstimation.jl` repository URL, user documentation,
-  and release workflows for Julia 1.12 and 1.13.
-
-### Uncertainty is marked experimental — 2026-10-06
+### Uncertainty is marked experimental
 
 - The manual, the option documentation and the docstrings of `estimate` and
   `analyze_parameter_estimation_problem` now say that uncertainty estimation
   is experimental, and the tutorial asks for reports of how it did. Its
   behavior is unchanged.
 
-### Estimates are refined by default — 2026-10-06
+### Estimates are refined by default
 
 - `polish_solutions` now defaults to `true`: each solution of the equations is
   fitted to the data by least squares before it is returned. On Lotka–Volterra
@@ -164,7 +388,7 @@ are separate from preparing this candidate.
 - With `compute_uncertainty = true`, the standard errors now describe the
   refined estimate, since that is the one returned.
 
-### One way to choose interpolators — 2026-10-06
+### One way to choose interpolators
 
 - Remove the `interpolator` and `custom_interpolator` options. Beside the
   default `interpolators` list they had no effect: a run that set
@@ -178,7 +402,7 @@ are separate from preparing this candidate.
   still do. The few that emptied the list to reach the single interpolator now
   name it in the list.
 
-### A short path from a model and data to estimates — 2026-10-06
+### A short path from a model and data to estimates
 
 - Add `ParameterEstimationProblem(system, measured_quantities; data, true_values, name, solver)`.
   It takes a ModelingToolkit `System` as it is, completed or compiled or
@@ -207,7 +431,7 @@ are separate from preparing this candidate.
   `ParameterEstimationResult`, `ObservationData` and `ObservationSeries`.
   Document `analyze_parameter_estimation_problem` and the package itself.
 
-### Two fixes found while writing the manual — 2026-10-06
+### Two fixes found while writing the manual
 
 - A `sin(c*t)` or `cos(c*t)` input gave a wrong coefficient when the data
   covered a stretch on which the input stayed small. Rescaling halved the
@@ -219,7 +443,7 @@ are separate from preparing this candidate.
   models with a quantity that cannot be determined, because names were cut by
   byte offset.
 
-### A manual — 2026-10-06
+### A manual
 
 - Replace the README and the Documenter site with documentation written for
   someone meeting the package for the first time: a getting-started page,
@@ -229,16 +453,16 @@ are separate from preparing this candidate.
   else. Every example runs when the site is built.
 - Publish the site from a new `Documentation` workflow.
 - Remove `examples/estimation_options_example.jl`, which no longer ran, rewrite
-  `src/examples/first_example.jl` for the short path, and move the
-  biohydrogenation benchmark script out of the repository root.
+  `src/examples/first_example.jl` for the short path, and move a
+  biohydrogenation script out of the repository root.
 
-### Quiet by default — 2026-10-06
+### Quiet by default
 
 - A run with default options now prints nothing, passes only errors to the
   logger, and writes no files. The defaults changed to `nooutput = true`,
   `diagnostics = false` and `save_system = false`. Estimates are unaffected:
   with a seed, all combinations of these flags gave identical candidate pools
-  on `simple` and Lotka–Volterra. Set `nooutput = false` or
+  on `harmonic_oscillator` and Lotka–Volterra. Set `nooutput = false` or
   `diagnostics = true` for the earlier output.
 - Add `progress = true`, which prints one timestamped line as each phase starts
   and finishes, and nothing else.
@@ -250,19 +474,19 @@ are separate from preparing this candidate.
   HomotopyContinuation's progress meter, which has no switch and showed on
   stderr for models slow enough to trigger it.
 
-### Reproducible runs — 2026-10-05
+### Reproducible runs
 
 - Add `EstimationOptions(seed = ...)`. With an integer, `sample_problem_data`
   and the estimation entry points each run on their own random stream and then
   restore Julia's default RNG. Repeated runs give identical results, and the
   caller's random stream is untouched. The default, `nothing`, keeps the
   earlier behavior of drawing from the caller's default RNG.
-- Without a seed, the candidate pool for `simple` and Lotka–Volterra differed
-  on every run and the selected `simple` estimate alternated between two
-  candidates. With a seed, fresh processes with one and four threads returned
+- Without a seed, the candidate pool for `harmonic_oscillator` and
+  Lotka–Volterra differed on every run and the selected `harmonic_oscillator`
+  estimate alternated between two candidates. With a seed, fresh processes with one and four threads returned
   identical pools.
 
-### Levenberg–Marquardt name clash — 2026-10-05
+### Levenberg–Marquardt name clash
 
 - `LevenbergMarquardt` is exported by both NonlinearSolve and LeastSquaresOptim,
   so the unqualified name had been undefined in the package since
@@ -277,7 +501,7 @@ are separate from preparing this candidate.
 - Add contracts: every remaining polish method yields a runnable optimizer,
   and no package method references a name that two imports both export.
 
-### Dependency cleanup — 2026-10-05
+### Dependency cleanup
 
 - Remove eight declared dependencies that the package did not use. `Plots`,
   `Zygote`, `BlackBoxOptim` and `MultivariatePolynomials` were never imported.
@@ -294,7 +518,7 @@ are separate from preparing this candidate.
   the graph. Median warm load time fell from 16.3 s to 12.5 s on the
   development machine.
 
-### GP workspace reuse — 2026-10-05
+### GP workspace reuse
 
 - Reuse covariance, factorization and gradient scratch buffers within each
   internal GP fit, preserving fitting arithmetic and independent posteriors.
@@ -303,72 +527,38 @@ are separate from preparing this candidate.
   Frozen fits still match upstream through derivative order six on Julia
   1.12 and 1.13. Add workspace recovery, ownership and allocation contracts.
 
-### Internal dependency backends — 2026-10-04
+### Internal dependency backends
 
-- Replace the used SIAN-Julia helpers and GaussianProcesses.jl dense SE fit
-  with private modules under `src/internal`, retaining upstream MIT notices
-  and documented replacement boundaries.
-- Preserve the GP interpolator option, fitting policy and higher derivatives;
-  retain AGP/AGPUQ as separate implementations. Remove GP, SIAN and the direct
-  PDMats dependency, including the GP-specific global method bridge.
-- Replace CI's dependency fork checkouts with registered default and modern
-  dependency profiles. Add frozen upstream contracts and optional paired
-  recovery/performance tools outside the standard test dependency graph.
-- Remove the wall-clock cap from the direct-optimizer UQ convergence canary;
-  retain its iteration limit and numerical assertions. Production timeouts and
-  their dedicated tests are unchanged.
-- Record equivalence results, performance costs and remaining release work in
+- The parts of SIAN-Julia and GaussianProcesses.jl the package used are now
+  internal modules under `src/internal`, with their upstream MIT notices.
+  Neither package, nor PDMats, is a dependency any more.
+- The Gaussian process interpolators fit and differentiate exactly as before.
+  How this was checked is in
   [the internalization record](docs/internal/2026-10-04_internal_backends.md).
 
-### Julia 1.13 stabilization
+### Julia 1.13
 
-- Normalize dictionary inputs in all `ParameterEstimationResult` constructors
-  explicitly for OrderedCollections 2, preserving already typed ordered maps.
-- Match states and parameters by symbolic key when clustering results.
-- Repair exported derivative utilities and clear equation denominators on both
-  sides; restore their tests to the unit and full gates.
-- Use `Symbolics.diff2term` at symbolic conversion sites and bound ForwardDiff
-  chunk size in the noise-frontier rank probe to reduce compilation cost.
-- Bridge the autonomous-model SI dispatch issue only on affected versions that
-  lack the upstream method; patched SI checkouts receive no redundant bridge.
-- Run isolated test files through `Pkg.test`, preserve active development
-  versions, declare test imports, and contain diagnostic sidecars. CI initially
-  checked registered dependencies and reproducible modern GP/SIAN/SI patches;
-  the October internalization supersedes that patched setup.
-- Update the quickstart, result contract, and review map. Verified environments,
-  gate results, and remaining release work are recorded in
-  [production readiness](docs/internal/2026-09-10_production_readiness.md).
+- Works with Julia 1.13 and OrderedCollections 2. `ParameterEstimationResult`
+  accepts plain dictionaries as before.
+- States and parameters are matched by their symbolic keys when results are
+  clustered.
+- Equation denominators are cleared on both sides.
+- Autonomous models work with StructuralIdentifiability versions that lack
+  the method they need.
 
-### Changes from earlier development snapshots
+### Earlier option and result changes
 
-- **`EstimationOptions`: 13 fields removed** (2026-08-12/13 dead-options
-  cleanup): `rtol`, `output_precision`, `imag_threshold`, `branch_resid_factor`,
-  `branch_min_size`, `max_deriv_level`, `trap_debug`, `display_system`,
-  `use_monodromy`, `si_infolevel`, `log_dir`, `polish_only`, `ideal`. None had a
-  live consumer (audit-verified; PEB sets none). Setting one now errors loudly
-  at construction. Four previously-dead fields were WIRED instead (defaults
-  preserve old behavior exactly): `clustering_threshold`, `si_probability`,
-  `point_hint`, `save_filepath`. New fields: `hc_threading`, `hc_compile_mode`,
-  `heartbeat`.
-- **`ResultProvenance`: `residual_fix_set` removed;
-  `template_status_before/after_residual_fix` collapsed to `template_status`**
-  (2026-08-12; the pair was identical by construction and the set always empty —
-  no residual-repair mechanism ever existed). Metadata writers should use the
-  new exported `provenance_metadata_dict`.
-- `solve_with_hc` lost its dead `use_monodromy`/`display_system` kwargs.
-
-### Added
-
-- `provenance_metadata_dict(::ResultProvenance)` — exported single source for
-  the `odepe_metadata.json` provenance block (consumed by PEB + experiments
-  templates).
-- Default-on `[HB]` phase heartbeats (`EstimationOptions.heartbeat`).
-- Scoped `RunContext` (auto-M hand-off, timing, per-analysis HC solver config).
-- `_rethrow_if_interrupt` cancellation discipline across all production catches.
-
-### Versioning note
-
-Oren selected **1.0.0** for the first registered release. The changes above are
-relative to earlier unregistered development snapshots; no previous registered
-release is being declared compatible. Subsequent registered releases should
-follow semantic versioning for the documented public API.
+- Removed 13 options that had no effect: `rtol`, `output_precision`,
+  `imag_threshold`, `branch_resid_factor`, `branch_min_size`,
+  `max_deriv_level`, `trap_debug`, `display_system`, `use_monodromy`,
+  `si_infolevel`, `log_dir`, `polish_only` and `ideal`. Setting one is an
+  error.
+- `clustering_threshold`, `si_probability` and `save_filepath` had no effect
+  and now do, with defaults that keep the earlier behaviour. New options:
+  `hc_threading` and `hc_compile_mode`.
+- `ResultProvenance` no longer has `residual_fix_set`, and its
+  `template_status_before_residual_fix` and
+  `template_status_after_residual_fix` are now one field, `template_status`.
+  The set was always empty and the two fields always equal.
+- Ctrl-C stops an estimation. It used to be caught, and the run went on to its
+  fallbacks.

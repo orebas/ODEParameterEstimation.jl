@@ -1,8 +1,11 @@
-# EstimationOptions surface contracts (2026-08-12 dead-options cleanup):
+# EstimationOptions surface contracts:
 # deleted fields error LOUDLY at construction (the rtol-vs-reltol typo class),
 # and the newly wired fields actually reach their consumers.
 
 using ODEParameterEstimation
+using ODEParameterEstimation: InterpolatorMethod, PolishMethod, ResultProvenance,
+    get_ad_backend, get_polish_optimizer, print_options, provenance_metadata_dict,
+    validate_options
 using Test
 using OrderedCollections
 
@@ -12,8 +15,8 @@ using OrderedCollections
 	@test_throws MethodError EstimationOptions(max_deriv_level = 12)
 	@test_throws MethodError EstimationOptions(use_monodromy = true)
 	# The single-interpolator options, which had no effect beside the default
-	# `interpolators` list (removed 2026-10-06).
-	@test_throws MethodError EstimationOptions(interpolator = InterpolatorAAAD)
+	# `interpolators` list (removed before 1.0).
+	@test_throws MethodError EstimationOptions(interpolator = InterpolatorAAA)
 	@test_throws MethodError EstimationOptions(custom_interpolator = identity)
 
 	# Wired fields exist with their behavior-neutral defaults.
@@ -22,8 +25,7 @@ using OrderedCollections
 	documentation = string(@doc EstimationOptions)
 	@test all(name -> occursin("`$name`", documentation), fieldnames(EstimationOptions))
 
-	# Solutions are refined against the data unless that is turned off (default
-	# since 2026-10-06).
+	# Solutions are refined against the data unless that is turned off.
 	@test o.polish_solutions
 
 	# Output is opt-in: a default run prints nothing and writes no files.
@@ -36,7 +38,6 @@ using OrderedCollections
 	@test o.si_fix_strategy == :local_basis
 	@test validate_options(EstimationOptions(si_fix_strategy=:local_basis))
 	@test !validate_options(EstimationOptions(si_fix_strategy=:unknown))
-	@test o.point_hint == 0.5                # == pick_points' old kwarg default
 	@test o.save_filepath == ""              # empty = legacy "saved_systems/" base
 	@test o.hc_threading === true
 	@test o.hc_compile_mode === :all
@@ -70,11 +71,11 @@ using OrderedCollections
 	@test !isdefined(ODEParameterEstimation, :PolishGaussNewton)
 
 	undersmoothed = EstimationOptions(
-		interpolators = InterpolatorMethod[InterpolatorAGPUQ],
+		interpolators = InterpolatorMethod[InterpolatorGPUncertainty],
 		gp_derivative_lengthscale_factor = 0.75,
 	)
 	method, interpolator = only(ODEParameterEstimation.resolve_interpolator_list(undersmoothed))
-	@test method == InterpolatorAGPUQ
+	@test method == InterpolatorGPUncertainty
 	@test interpolator isa Function
 	xs = collect(range(-0.5, 0.5; length = 15))
 	fit = interpolator(xs, sin.(xs))
@@ -88,15 +89,15 @@ using OrderedCollections
 	@test length(ODEParameterEstimation.cluster_solutions(rows; threshold = 10.0)) == 1
 	@test length(ODEParameterEstimation.cluster_solutions(rows; threshold = 1e-12)) == 3
 
-	# gp_s3_refinement shim survives (deprecation warning path, not deleted).
-	@test EstimationOptions(gp_s3_refinement = false).gp_s3_refinement === false
-
 	# The ordinary DISPLAY paths must never reference deleted fields
-	# (2026-08-13 regression: show() FieldError'd on a stale print group that
-	# the full gate never exercised).
+	# (show() once threw a FieldError on a stale print group).
 	@test !isempty(sprint(show, EstimationOptions()))
 	@test !isempty(sprint(io -> print_options(io, EstimationOptions())))
 	@test !isempty(sprint(io -> print_options(io, EstimationOptions(); compact = true)))
+	# Every option is printed, and a changed one shows in the compact form.
+	full = sprint(io -> print_options(io, EstimationOptions()))
+	@test all(f -> occursin("    $f: ", full), fieldnames(EstimationOptions))
+	@test occursin("branch_top_k: 5 (default: 20)", sprint(show, EstimationOptions(branch_top_k = 5)))
 end
 
 @testset "provenance_metadata_dict (single-source metadata block)" begin

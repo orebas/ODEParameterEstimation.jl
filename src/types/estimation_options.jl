@@ -5,58 +5,69 @@
 """
 	SystemSolverMethod
 
-Enum for selecting the polynomial system solver method.
+How the polynomial systems are solved, chosen with the `system_solver` option.
+
+- `SolverHC` (default): homotopy continuation, which finds every solution.
+- `SolverTrustRegion`: a trust-region method started from several points.
+- `SolverLevenbergMarquardt`: Levenberg–Marquardt from one point.
+
+The last two are local solvers and can miss solutions.
 """
 @enum SystemSolverMethod begin
-	SolverHC           # solve_with_hc - HomotopyContinuation solver (default)
-	SolverNLOpt        # solve_with_nlopt - NonlinearSolve optimization
-	SolverFastNLOpt    # solve_with_fast_nlopt - Fast compiled NLOpt
-	SolverRobust       # solve_with_robust - Robust solver with multiple fallbacks
+	SolverHC                  # solve_with_hc
+	SolverLevenbergMarquardt  # solve_with_fast_nlopt
+	SolverTrustRegion         # solve_with_robust
 end
 
 """
 	InterpolatorMethod
 
-Enum for selecting the data interpolation method.
+The curve fits that estimate the derivatives of the data, listed in the
+`interpolators` option.
+
+- `InterpolatorAAA`: a rational approximation. Suits exact or nearly exact
+  data.
+- `InterpolatorGP`: a Gaussian process. Suits noisy data.
+- `InterpolatorGPUncertainty`: a Gaussian process that also estimates the noise
+  in the data. Needed for `compute_uncertainty`.
+- `InterpolatorCustom`: a function of your own, from `custom_interpolators`.
+
+The default list runs nine curve fits. The values not named here are internal
+and may change in any release.
 """
 @enum InterpolatorMethod begin
-	InterpolatorAAAD           # aaad - Basic AAA rational interpolation
+	InterpolatorAAA           # aaad - Basic AAA rational interpolation
 	InterpolatorAAADGPR        # aaad_gpr_pivot - GPR-based AAA (default)
 	InterpolatorAAADOld        # aaad_old_reliable - Conservative AAA
 	InterpolatorFHD            # Floater-Hormann interpolation
-	InterpolatorAGPRobust      # agp_gpr_robust - Robust GP that handles smooth/noiseless data
+	InterpolatorGP      # agp_gpr_robust - Robust GP that handles smooth/noiseless data
 	InterpolatorAGPRobustRQ    # agp_gpr_robust with Rational Quadratic kernel
 	InterpolatorAGPRobustSEpRQ # agp_gpr_robust with SE + RQ sum kernel
 	InterpolatorAGPRobustSExRQ # agp_gpr_robust with SE * RQ product kernel
-	InterpolatorAGPRobustMatern52 # agp_gpr_robust with Matérn-5/2 kernel
 	InterpolatorS2AAAMLE           # S2 composite: AAA(raw data) → MLE (no GP)
-	InterpolatorS3SE               # S3 composite: GP(SE) → AAA → MLE (deprecated — forwards to AdaptSE)
-	InterpolatorS3RQ               # S3 composite: GP(RQ) → AAA → MLE (deprecated — forwards to AdaptRQ)
-	InterpolatorS3SEpRQ            # S3 composite: GP(SE+RQ) → AAA → MLE (deprecated — forwards to AdaptSEpRQ)
-	InterpolatorS3SExRQ            # S3 composite: GP(SE×RQ) → AAA → MLE (deprecated — forwards to AdaptSExRQ)
-	InterpolatorS3Matern52         # S3 composite: GP(Matérn-5/2) → AAA → MLE (deprecated — forwards to AdaptMatern52)
 	InterpolatorS3AdaptSE          # S3 adaptive-tol: GP(SE) → AAA(adaptive) → MLE
 	InterpolatorS3AdaptRQ          # S3 adaptive-tol: GP(RQ) → AAA(adaptive) → MLE
 	InterpolatorS3AdaptSEpRQ       # S3 adaptive-tol: GP(SE+RQ) → AAA(adaptive) → MLE
 	InterpolatorS3AdaptSExRQ       # S3 adaptive-tol: GP(SE×RQ) → AAA(adaptive) → MLE
-	InterpolatorS3AdaptMatern52    # S3 adaptive-tol: GP(Matérn-5/2) → AAA(adaptive) → MLE
 	InterpolatorS3BICSE            # S3 BIC: GP(SE) → AAA(BIC-selected) → MLE
 	InterpolatorS3BICRQ            # S3 BIC: GP(RQ) → AAA(BIC-selected) → MLE
 	InterpolatorS3BICSEpRQ         # S3 BIC: GP(SE+RQ) → AAA(BIC-selected) → MLE
 	InterpolatorS3BICSExRQ         # S3 BIC: GP(SE×RQ) → AAA(BIC-selected) → MLE
-	InterpolatorS3BICMatern52      # S3 BIC: GP(Matérn-5/2) → AAA(BIC-selected) → MLE
-	InterpolatorAGPUQ          # agp_gpr_uq - GP with full UQ (for calibrated uncertainty)
+	InterpolatorGPUncertainty          # agp_gpr_uq - GP with full UQ (for calibrated uncertainty)
 	InterpolatorChebyshevAICc  # Chebyshev polynomial with AICc degree selection (spectral)
 	InterpolatorChebyshevBIC   # Chebyshev polynomial with BIC degree selection (spectral)
-	InterpolatorFourierAdaptive # FFT spectral differentiation with adaptive filtering
 	InterpolatorCustom         # User-provided custom interpolator
 end
 
 """
 	PolishMethod
 
-Enum for selecting the optimization method for solution polishing.
-Note: The scalar methods are Optim.jl optimizers run through Optimization.jl.
+The optimizer that refines each solution against the data, chosen with the
+`polish_method` option.
+
+- `PolishLeastSquares` (default): Levenberg–Marquardt on the residuals.
+- `PolishBFGS`, `PolishLBFGS`: minimize the sum of squares directly, with the
+  Optim.jl method of that name.
 """
 @enum PolishMethod begin
 	PolishNewtonTrust      # NewtonTrustRegion from Optim.jl (legacy default)
@@ -66,7 +77,7 @@ Note: The scalar methods are Optim.jl optimizers run through Optimization.jl.
 	# (`:auto` policy: log for positive bounds, shifted-log for signed bounds, linear
 	# for unbounded). Switch back to `PolishNewtonTrust` to restore the legacy scalar
 	# polish path; the dispatch is fully reversible at runtime.
-	PolishLSOBoundedLog        # LeastSquaresOptim.LevenbergMarquardt() with bounds
+	PolishLeastSquares        # LeastSquaresOptim.LevenbergMarquardt() with bounds
 	PolishFastLMBoundedLog     # FastLevenbergMarquardt.lmsolve!() with bounds
 end
 
@@ -77,16 +88,16 @@ True when `method` uses the residual-vector polish path (`_polish_single_residua
 rather than the scalar-loss `Optimization.solve` path.
 """
 function is_residual_polish_method(method::PolishMethod)
-	return method === PolishLSOBoundedLog || method === PolishFastLMBoundedLog
+	return method === PolishLeastSquares || method === PolishFastLMBoundedLog
 end
 
 """
 	EstimationFlow
 
-Enum selecting the high-level workflow used during estimation.
+How the estimate is made, chosen with the `flow` option.
 
-- `FlowStandard`: New optimized multishot workflow (default)
-- `FlowDirectOpt`: Direct local optimization workflow (LBFGS from random start)
+- `FlowStandard` (default): the algebraic method.
+- `FlowDirectOpt`: local optimization alone, from a random start.
 """
 @enum EstimationFlow begin
 	FlowStandard     # optimized_multishot_parameter_estimation
@@ -114,15 +125,7 @@ const SI_PLACEHOLDER_CANONICAL_CATEGORIES = Set((
 	:late_map_miss,
 ))
 
-const SI_PLACEHOLDER_VALID_CATEGORIES = union(
-	SI_PLACEHOLDER_CANONICAL_CATEGORIES,
-	Set(keys(SI_PLACEHOLDER_CATEGORY_ALIASES)),
-)
-
 canonicalize_si_placeholder_category(category::Symbol) = get(SI_PLACEHOLDER_CATEGORY_ALIASES, category, category)
-
-normalize_si_placeholder_fail_categories(categories) =
-	unique(Symbol[canonicalize_si_placeholder_category(cat) for cat in categories])
 
 """
 	EstimationOptions(; options...)
@@ -143,16 +146,24 @@ estimate(problem, options)
 The options most people reach for come first. The rest adjust one stage of the
 method each, and are grouped by stage.
 
+Options marked *experimental* are for studying the method. They may change or
+be removed in a minor release. The others change only in a major release.
+
 # Everyday options
 
 - `interpolators`: the curve fits used to estimate derivatives of the data, as
-  a vector such as `[InterpolatorAAAD]`. Each is run and their candidate
-  solutions are pooled. The default is nine methods: Gaussian processes,
-  rational approximations and Chebyshev series. A shorter list is faster.
+  a vector such as `[InterpolatorAAA]`. Each is run and their candidate
+  solutions are pooled. The default runs nine: Gaussian processes, rational
+  approximations and Chebyshev series. A shorter list is faster.
+  `InterpolatorAAA`, a rational approximation, suits exact or nearly exact
+  data; `InterpolatorGP`, a Gaussian process, suits noisy data;
+  `InterpolatorGPUncertainty` is needed for `compute_uncertainty`; and
+  `InterpolatorCustom` uses a function of your own.
 - `polish_solutions` (default `true`): refine each solution by least squares
   against the data. `false` returns the algebraic estimates as they are.
 - `opt_lb`, `opt_ub` (default `nothing`): lower and upper bounds, as vectors
   with the states first and then the parameters. Refinement stays inside them.
+  They cannot yet be used with a model that has an input such as `sin(c * t)`.
 - `seed` (default `nothing`): with an integer, repeated runs give identical
   results and Julia's default random number generator is left as it was. With
   `nothing`, random draws come from the default generator, so results vary a
@@ -161,22 +172,28 @@ method each, and are grouped by stage.
   and finishes.
 - `shooting_points` (default `12`): how many time points the equations are
   solved at. Fewer is faster.
-- `abstol`, `reltol` (default `1e-14`): tolerances for simulating the model.
+- `abstol`, `reltol` (default `1e-14`): tolerances for solving the model's
+  ODEs, both when simulating data and during refinement and the other steps
+  that integrate the model.
 
 # Simulated data
 
-These are read only by [`sample_problem_data`](@ref).
+These are read by [`sample_problem_data`](@ref), which also uses `abstol`,
+`reltol` and `seed`.
 
 - `datasize` (default `21`): the number of time points.
 - `time_interval` (default `[-0.5, 0.5]`): the first and last time.
 - `noise_level` (default `0.0`): the size of the Gaussian noise added.
 - `noise_model` (default `:additive`): with `:additive`, the noise has standard
   deviation `noise_level` times the mean absolute value of the series. With
-  `:relative`, each value is multiplied by `1 + noise_level * randn()`.
-- `uneven_sampling` (default `false`), `uneven_sampling_times`: sample at these
-  times, of which there must be `datasize`, instead of on an even grid.
+  `:relative`, each value is multiplied by `1 + noise_level * randn()`. `:none`
+  adds no noise.
+- `uneven_sampling_times` (default empty, experimental): if not empty, sample
+  at these times, of which there must be `datasize`, instead of evenly over
+  `time_interval`. The initial conditions are the values at the first of them.
 - `ode_solver` (default `AutoVern9(Rodas5P())`): the ODE solver for the
-  simulation.
+  simulation. The problem `sample_problem_data` returns keeps it as its
+  solver for the estimation.
 
 # Output
 
@@ -186,16 +203,10 @@ These are read only by [`sample_problem_data`](@ref).
   candidate-synthesis log under `artifacts/diagnostics/`.
 - `save_system` (default `false`), `save_filepath` (default `""`): save the
   polynomial systems to files, under `save_filepath` or else `saved_systems/`.
-- `heartbeat` (default `true`): with `nooutput = false`, include the stage
-  lines that `progress` prints.
-- `profile_phases` (default `false`): print the time and memory each stage
-  took.
-- `debug_solver`, `debug_cas_diagnostics`, `debug_dimensional_analysis`
-  (default `false`): extra output from the solver and the equation builder.
+- `profile_phases` (default `false`, experimental): print the time and memory
+  each stage took.
 - `hc_show_progress` (default `false`): show HomotopyContinuation's progress
   bar.
-- `dump_raw_candidates_path`, `dump_polished_path` (default `nothing`): write
-  the candidate solutions to these CSV files, before and after refinement.
 
 # Estimating derivatives
 
@@ -204,94 +215,98 @@ These are read only by [`sample_problem_data`](@ref).
   `interpolators`, in order.
 - `auto_filter_interpolators` (default `true`): leave out the rational
   interpolators when the data look noisy, because they amplify noise.
-- `s3_adapt_k` (default `10.0`): noise multiplier for the tolerance of the
-  `InterpolatorS3Adapt` methods. Higher keeps fewer support points.
-- `gp_derivative_lengthscale_factor` (default `1.0`): multiplies the fitted
-  length scale of `InterpolatorAGPUQ`. Values below one smooth less.
-- `gp_s3_refinement` (default `false`): deprecated. List the
-  `InterpolatorS3Adapt` methods in `interpolators` instead.
+- `s3_adapt_k` (default `10.0`, experimental): noise multiplier for the
+  tolerance of the two default curve fits that pass a Gaussian process through a
+  rational approximation. Higher keeps fewer support points.
+- `gp_derivative_lengthscale_factor` (default `1.0`, experimental): multiplies
+  the fitted length scale of `InterpolatorGPUncertainty`. Values below one
+  smooth less.
 
 # Building and solving the equations
 
 - `flow` (default `FlowStandard`): `FlowStandard` is the algebraic method.
   `FlowDirectOpt` fits by local optimization alone.
 - `system_solver` (default `SolverHC`): how the polynomial systems are solved.
-  `SolverHC` is homotopy continuation, which finds every solution. `SolverNLOpt`,
-  `SolverFastNLOpt` and `SolverRobust` are local solvers.
-- `use_si_template` (default `true`): build the equations with
-  StructuralIdentifiability.jl.
+  `SolverHC` is homotopy continuation, which finds every solution. The others
+  are local solvers and can miss solutions: `SolverTrustRegion` is a
+  trust-region method started from several points, and
+  `SolverLevenbergMarquardt` is Levenberg–Marquardt from one point.
+- `use_si_template` (default `true`, experimental): has no effect. The
+  equations are always built with StructuralIdentifiability.jl, and `false` is
+  refused.
 - `si_probability` (default `0.99`): the probability with which the
   identifiability analysis is correct.
 - `si_fix_strategy` (default `:local_basis`): how values are chosen for
   quantities that cannot be determined: `:local_basis` or
   `:identifiable_functions`.
-- `si_placeholder_fail_categories` (default `Symbol[]`): for development. Kinds
-  of unresolved variable in the equations that should raise an error.
-- `system_construction_policy` (default `:noise_frontier`): which equations
-  are used. `:noise_frontier` prefers systems that need lower derivatives of
-  the data and have fewer solutions. `:legacy` is the earlier choice.
+- `system_construction_policy` (default `:noise_frontier`, experimental): which
+  equations are used. `:noise_frontier` prefers systems that need lower
+  derivatives of the data and have fewer solutions. `:legacy` is the earlier
+  choice.
 - `construction_candidate_limit` (default `64`), `construction_beam_width`
-  (default `16`), `construction_compute_mixed_volume` (default `true`): limits
-  on the search that `:noise_frontier` does.
-- `shooting_warp` (default `true`), `shooting_warp_beta` (default `3.0`):
-  place more of the `shooting_points` near the start of the data, and how
-  strongly.
-- `point_hint` (default `0.5`): where in the time range, from 0 to 1, to work
-  when a single time point is needed, as for uncertainty.
-- `use_multipoint` (default `true`), `multipoint_n_points` (default `2`),
-  `multipoint_max_pairs` (default `20`), `multipoint_pair_strategy` (default
-  `:spread`): also solve systems that combine equations from several time
-  points. The strategy is `:spread` or `:boundary_order`.
+  (default `16`), `construction_compute_mixed_volume` (default `true`),
+  experimental: limits on the search that `:noise_frontier` does.
+- `shooting_warp` (default `true`), `shooting_warp_beta` (default `3.0`),
+  experimental: place more of the `shooting_points` near the start of the data,
+  and how strongly.
+- `use_multipoint` (default `true`): also solve systems that combine equations
+  from several time points.
+- `multipoint_n_points` (default `2`), `multipoint_max_pairs` (default `20`),
+  `multipoint_pair_strategy` (default `:spread`), experimental: how many time
+  points each of those systems combines, how many combinations are tried, and
+  how they are chosen, `:spread` or `:boundary_order`.
 - `auto_handle_transcendentals` (default `true`): rewrite `sin(c*t)`,
   `cos(c*t)` and `exp(c*t)` in polynomial form.
 - `auto_rescale` (default `true`): rescale states, parameters and data by
   powers of two to bring them near one, and convert the estimates back.
 - `use_parameter_homotopy` (default `true`): solve at one time point and track
   the solutions to the others, which is faster than solving each afresh.
-- `homotopy_tracking_mode` (default `:generic_start`): how that tracking is
-  done: `:generic_start`, `:gamma_straight`, `:gamma_straight_fallback` or
-  `:parameter`.
-- `gamma_max_seeds` (default `5`), `gamma_seed` (default `0`): the number of
+- `homotopy_tracking_mode` (default `:generic_start`, experimental): how that
+  tracking is done: `:generic_start`, `:gamma_straight`,
+  `:gamma_straight_fallback` or `:parameter`.
+- `gamma_max_seeds` (default `5`), `gamma_seed` (default `0`), experimental:
+  the number of
   random restarts for the tracking, and their seed. `0` uses a fixed seed for
   each problem, a positive value is used as given, and a negative value draws a
   new one every run, which `seed` cannot make repeatable.
-- `use_column_scaling` (default `true`): scale the unknowns of each polynomial
-  system by the size of the data derivatives.
-- `hc_real_tol` (default `1e-9`): how small the imaginary part of a solution
-  must be for it to count as real.
-- `hc_threading` (default `true`), `hc_compile_mode` (default `:all`): passed
-  to HomotopyContinuation: whether to use threads, and whether to compile the
-  systems (`:all`, `:none` or `:mixed`).
+- `use_column_scaling` (default `true`, experimental): scale the unknowns of
+  each polynomial system by the size of the data derivatives.
+- `hc_real_tol` (default `1e-9`, experimental): how small the imaginary part of
+  a solution must be for it to count as real.
+- `hc_threading` (default `true`): let HomotopyContinuation use threads.
+- `hc_compile_mode` (default `:all`, experimental): whether
+  HomotopyContinuation compiles the systems: `:all`, `:none` or `:mixed`.
 
 # Choosing the solutions to return
 
-- `algebraic_multiplicity` (default `nothing`), `compute_algebraic_multiplicity`
-  (default `true`): the number of solutions the equations have. It is worked
-  out automatically unless you set it. At most this many results are returned.
+- `algebraic_multiplicity` (default `nothing`): the number of solutions the
+  equations have. It is worked out automatically unless you set it. At most
+  this many results are returned.
+- `compute_algebraic_multiplicity` (default `true`, experimental): `false`
+  skips working it out.
 - `branch_top_k` (default `20`): the most results returned when that number is
   not known. `0` returns all of them.
-- `rank_strategy` (default `:err_only`): the order of the results. `:err_only`
-  is by fit error. `:sat_neg1_err`, `:sat_err`, `:lognorm_err` and
-  `:lognorm_neg1_err` are experimental alternatives.
-- `branch_detection` (default `true`): rank without using the true values.
-  `false` ranks by distance to them, which is only meaningful in a benchmark.
-- `clustering_threshold` (default `1e-5`): the relative distance below which
-  two candidates are the same solution.
-- `cluster_method` (default `:identifiable_subspace`), `rough_cluster_eps`
-  (default `1.0`), `subspace_cluster_eps` (default `0.05`): how near-duplicates
-  are merged. `:identifiable_subspace` first separates candidates that are far
-  apart, then merges close ones within each group, at these two distances.
-  `:bit_identical` merges only at `clustering_threshold`.
-- `branch_cluster_eps` (default `0.001`), `branch_err_factor` (default
-  `100.0`): before refinement, drop candidates whose fit error is more than
+- `branch_detection` (default `true`, experimental): rank without using the true
+  values. `false` ranks by distance to them, which is only meaningful in a
+  benchmark.
+- `clustering_threshold` (default `1e-5`, experimental): the relative distance
+  below which two candidates are the same solution.
+- `rough_cluster_eps` (default `1.0`), `subspace_cluster_eps` (default `0.05`),
+  experimental: how near-duplicate results are merged. Candidates that are far
+  apart are separated first, then close ones within each group are merged, at
+  these two distances.
+- `branch_cluster_eps` (default `0.001`), `branch_err_factor` (default `100.0`),
+  experimental: before refinement, drop candidates whose fit error is more than
   `branch_err_factor` times the best, and merge the rest at this distance.
-- `branch_diversity_selection` (default `true`), `branch_diversity_eps`
-  (default `0.01`): when several results are returned, prefer ones that differ
-  by at least this relative distance.
-- `branch_completion` (default `true`), `branch_completion_max_anchors`
-  (default `1`), `branch_completion_residual_tol` (default `1e-6`): when the
-  equations have several solutions, take the best one found and solve for the
-  others from it.
+- `branch_diversity_selection` (default `true`), `branch_diversity_eps` (default
+  `0.01`), experimental: when several results are returned, prefer ones that
+  differ by at least this relative distance.
+- `branch_completion` (default `true`): when the equations have several
+  solutions, take the best one found and solve for the others from it.
+- `branch_completion_max_anchors` (default `1`),
+  `branch_completion_residual_tol` (default `1e-6`), experimental: how many of
+  the best solutions to start from, and the residual a new solution must
+  reach.
 - `synthesize_aggregate_candidates` (default `true`): add candidates made by
   combining the others: the median, mean and trimmed mean of each value.
 
@@ -300,39 +315,38 @@ These are read only by [`sample_problem_data`](@ref).
 - `polish_solver_solutions` (default `true`): refine each solution of the
   polynomial equations against those equations.
 - `polish_solver_jacobian` (default `:forwarddiff`), `polish_solver_chunk_size`
-  (default `1`): how the Jacobian for that is computed, `:forwarddiff`,
-  `:symbolic` or `:finitediff`, and ForwardDiff's chunk size, where `0` chooses
-  automatically.
-- `polish_method` (default `PolishLSOBoundedLog`): the optimizer for
-  `polish_solutions`. `PolishLSOBoundedLog` and `PolishFastLMBoundedLog` are
-  Levenberg–Marquardt methods. `PolishNewtonTrust`, `PolishBFGS` and
-  `PolishLBFGS` minimize the sum of squares directly.
+  (default `1`), experimental: how the Jacobian for that is computed,
+  `:forwarddiff`, `:symbolic` or `:finitediff`, and ForwardDiff's chunk size,
+  where `0` chooses automatically.
+- `polish_method` (default `PolishLeastSquares`): the optimizer for
+  `polish_solutions`. `PolishLeastSquares` is Levenberg–Marquardt.
+  `PolishBFGS` and `PolishLBFGS` minimize the sum of squares directly.
 - `polish_maxiters` (default `100`), `polish_maxtime` (default `3600.0`
   seconds), `polish_max_concurrency` (default `Threads.nthreads()`): limits on
   the iterations and time spent on each solution, and on how many are refined
   at once.
 - `polish_divergence_factor` (default `10.0`), `polish_stagnation_window`
-  (default `50`): stop when the loss has grown by this factor, or has not
-  improved for this many iterations.
-- `polish_ode_maxiters` (default `5000`): the step limit for the ODE solver
-  during refinement.
-- `polish_coordinate_policy` (default `:auto`): the coordinates refinement
-  works in. `:auto` takes logarithms of quantities whose bounds are positive.
-  The others are `:linear`, `:log_only` and `:shifted_log_only`.
-- `polish_regularization_lambda` (default `0.0`): the strength of an L2 penalty
-  in those coordinates.
+  (default `50`), experimental: stop when the loss has grown by this factor, or
+  has not improved for this many iterations.
+- `polish_ode_maxiters` (default `5000`, experimental): the step limit for the
+  ODE solver during refinement.
+- `polish_coordinate_policy` (default `:auto`, experimental): the coordinates
+  refinement works in. `:auto` takes logarithms of quantities whose bounds are
+  positive. The others are `:linear`, `:log_only` and `:shifted_log_only`.
+- `polish_regularization_lambda` (default `0.0`, experimental): the strength of
+  an L2 penalty in those coordinates.
 - `polish_softwall_lambda` (default `1e-2`), `polish_softwall_epsilon` (default
-  `0.10`): a penalty that keeps values off their bounds: its strength, and the
-  width of the band beside each bound where it acts, as a fraction of the
-  range.
+  `0.10`), experimental: a penalty that keeps values off their bounds: its
+  strength, and the width of the band beside each bound where it acts, as a
+  fraction of the range.
 - `polish_lso_delta` (default `10.0`), `polish_lso_x_tol`, `polish_lso_f_tol`,
-  `polish_lso_g_tol` (default `-1.0`): the trust-region radius and tolerances
-  of the Levenberg–Marquardt methods. A negative tolerance means `abstol` or
+  `polish_lso_g_tol` (default `-1.0`), experimental: the trust-region radius
+  and tolerances of `PolishLeastSquares`. A negative tolerance means `abstol` or
   `reltol`.
 - `opt_maxiters` (default `10000`): the iteration limit for the local
   optimization of `FlowDirectOpt`.
-- `opt_ad_backend` (default `:forward`): how the optimizers get derivatives:
-  `:forward` for ForwardDiff or `:finite` for finite differences.
+- `opt_ad_backend` (default `:forward`, experimental): how the optimizers get
+  derivatives: `:forward` for ForwardDiff or `:finite` for finite differences.
 - `terminal_fallback` (default `:direct_opt`): what to do when the algebraic
   method finds nothing. `:direct_opt` fits by local optimization, within
   `polish_maxiters` and `polish_maxtime`. `:none` returns no results.
@@ -340,25 +354,22 @@ These are read only by [`sample_problem_data`](@ref).
   solution blows up as it is integrated back to the first time point.
   `:algebraic_resolve` keeps its parameters and solves for the states at that
   time again. `:none` does nothing.
-- `t0_state_completion` (default `:strict`): with `:seed_for_polish`, when
-  that recovery finds no states it supplies starting values for
-  `polish_solutions` instead. With `:strict` it does not.
 - `use_sensitivity_seeds` (default `false`), `sensitivity_seed_probe_scale`
   (default `1.0`), `sensitivity_seed_eigenvalue_threshold` (default `0.01`),
   `sensitivity_seed_mahalanobis_threshold` (default `-1.0`),
-  `sensitivity_sigma_d_kappa` (default `2.0`): experimental. Add starting
+  `sensitivity_sigma_d_kappa` (default `2.0`), experimental: add starting
   points for refinement along the directions in which the data constrain a
   solution least.
 
 # Uncertainty
 
-Uncertainty estimation is experimental.
+All of these are experimental.
 
 - `compute_uncertainty` (default `false`): also estimate standard errors for
-  the best solution. Needs `InterpolatorAGPUQ` in `interpolators`.
-- `uq_failure_policy` (default `:return_failed`): when standard errors cannot
-  be computed, `:return_failed` returns a [`UQUnavailable`](@ref) that says
-  why, and `:throw` raises an error.
+  the best solution. Needs `InterpolatorGPUncertainty` in `interpolators`.
+- `uq_failure_policy` (default `:return_failed`): when standard errors cannot be
+  computed, `:return_failed` returns an [`UncertaintyUnavailable`](@ref) that
+  says why, and `:throw` throws an `ODEParameterEstimation.UncertaintyError`.
 - `uq_noise_source` (default `:learned_gp_homoscedastic`): where the noise
   level comes from: the Gaussian process fit, or with `:smoother_residual_edf`
   the residuals of that fit.
@@ -370,14 +381,14 @@ Base.@kwdef struct EstimationOptions
 
 	# The curve fits to run. Each is run and their candidates are pooled.
 	interpolators::Vector{InterpolatorMethod} = InterpolatorMethod[
-		InterpolatorAGPRobust,        # SE kernel — robust GP baseline
+		InterpolatorGP,        # SE kernel — robust GP baseline
 		InterpolatorAGPRobustRQ,      # RQ kernel — Rational Quadratic (heavier-tail length-scale mixture)
 		InterpolatorS3AdaptSE,        # GP→AAA(adaptive)→MLE
 		InterpolatorS3AdaptRQ,        # GP→AAA(adaptive)→MLE with RQ kernel
 		InterpolatorChebyshevBIC,     # Spectral, BIC degree selection
 		InterpolatorChebyshevAICc,    # Spectral, AICc degree selection
 		InterpolatorAAADGPR,          # GPR-pivoted AAA — proven for ill-conditioned systems
-		InterpolatorAAAD,             # Pure AAA rational interpolation
+		InterpolatorAAA,             # Pure AAA rational interpolation
 		InterpolatorS2AAAMLE,         # AAA→MLE (no GP step)
 	]
 	custom_interpolators::Vector{Function} = Function[]
@@ -389,36 +400,30 @@ Base.@kwdef struct EstimationOptions
 	# Solution Filtering and Validation
 	clustering_threshold::Float64 = 1e-5
 
-	# Branch detection (Phase B candidate-reduction). When enabled, replaces the
-	# legacy "cluster threshold 0.001 + oracle sort" pipeline with two stages:
+	# Branch detection. When enabled, candidates are reduced in two stages:
 	#   pre-polish: drop candidates with err > branch_err_factor × min(err);
 	#               L-inf normalized clustering in identifiable-only variable space
 	#               at branch_cluster_eps; one rep per cluster polished.
-	#   post-polish: re-cluster polished reps in id-only space; drop clusters with
-	#                median_err > branch_resid_factor × best_cluster_median_err;
-	#                drop clusters with size < branch_min_size; each surviving
-	#                cluster surfaces as one "algebraic branch", branch_size attached.
+	#   post-polish: re-cluster polished reps in id-only space; each cluster
+	#                surfaces as one "algebraic branch", branch_size attached.
 	branch_detection::Bool = true
-	branch_cluster_eps::Float64 = 0.001            # Tightened 0.05→0.001 in 2026-05-13: read as a "target precision in MAD-normalized identifiable space." The 0.05 default was merging truth-near clusters with non-truth-near ones for low-noise cells; 0.001 preserves distinct basins (cost: roughly 2× more rows in nopolish result.csv, mitigated by branch_top_k).
+	branch_cluster_eps::Float64 = 0.001            # Target precision in MAD-normalized identifiable space. Larger values (0.05) merge distinct nearby basins on low-noise data; the extra rows this keeps are capped by branch_top_k.
 	branch_err_factor::Float64 = 100.0
-	branch_top_k::Int = 20                         # Maximum cluster reps to return at the output stage. Sorted by `rank_strategy` (default `:err_only`; the retired S2 = (saturation_count, is_neg1, err) remains selectable) before slicing. **Dropped 100→20 on 2026-05-17** after probe4c K-recall analysis on the full 2026-05-14 numbat benchmark (1136 cells): under S2 sort, K=20 already saturates the candidate-set ceiling at the ≤10% threshold (83.5% K-recall at K=20 = 83.5% set ceiling); K=100 buys nothing further. K=10 catches 99.4% of the ceiling; K=5 catches 98.8%. Earlier 2026-05-14 setting of 100 was based on the legacy "within 2× of 06" recovery metric (74% at K=20, 77% at K=100) which is more conservative than absolute K-recall. Set to 0 to disable (return all reps). **Acts as a safety cap** when `algebraic_multiplicity` is set: actual output is `min(algebraic_multiplicity, branch_top_k, length(cluster_reps))`.
+	branch_top_k::Int = 20                         # Maximum cluster reps to return at the output stage, sorted by fit error before slicing. Returning more than 20 was not found to recover more correct answers. Set to 0 to return all reps. Acts as a safety cap when `algebraic_multiplicity` is set: actual output is `min(algebraic_multiplicity, branch_top_k, length(cluster_reps))`.
 
 	# Algebraic solution count, including multiplicities, on the chosen
 	# representative slice. When set, the output is truncated to this many rows
 	# (capped above by `branch_top_k` as a safety net). When `nothing`, output is
 	# the full top-K candidate list (length up to `branch_top_k`).
 	#
-	# AUTO-COMPUTED since 2026-07: when this field is left `nothing`, ODEPE
+	# Computed automatically when this field is left `nothing`: ODEPE
 	# detects M during the SI template build (si_equation_builder.jl —
 	# `Groebner.quotient_basis` on the SIAN ideal; gauge/positive-dimensional
 	# systems via projection to finite-valued coordinates) and hands it off
 	# through the scoped RunContext (`_run_ctx_take_auto_m!`, consumed once in
 	# `analyze_parameter_estimation_problem`). A caller-supplied value always
-	# skips the automatic computation — PEB's per-cell template may still inject the
-	# hand-curated `config/systems.json[*].algebraic_multiplicity` (derived via
-	# HC root-counting, `repro/multiplicity_complete_2026_05_19/`). Detection
-	# failure leaves the field `nothing`: no truncation, no M≥2 full-space
-	# clustering protection.
+	# skips the automatic computation. Detection failure leaves the field
+	# `nothing`: no truncation, no M≥2 full-space clustering protection.
 	#
 	# Type: positive Int, or `nothing` (compute automatically unless disabled).
 	algebraic_multiplicity::Union{Int, Nothing} = nothing
@@ -426,55 +431,16 @@ Base.@kwdef struct EstimationOptions
 	# leave M unknown; ordinary branch_top_k filtering then remains in effect.
 	compute_algebraic_multiplicity::Bool = true
 
-	# Ranking strategy for the top-K cluster reps returned in result.csv.
+	# Results are ranked by fit error (`err`, SSE).
 	#
-	# DEFAULT `:err_only` (2026-06-12) — rank candidates by data residual `err` (SSE)
-	# ascending. Lowest residual wins.
-	#
-	# WHY (and why NOT the old `:sat_neg1_err` "S2"): the older S2 default and the whole
-	# threshold trade-off it was tuned on (wallaby 2026-05-17) were measured on a BROKEN
-	# `err` metric — candidate `err` was computed in two incompatible units
-	# (`process_raw_solution` used ‖resid‖/N while polish/synth/seed/optimizer used Σresid²),
-	# so cross-source comparisons were apples-vs-oranges and the `saturation`/`is_untagged`
-	# keys were a band-aid for an untrustworthy residual. That was unified to SSE in 2026-06
-	# (commit b543946). With `err` now ONE consistent unit, the 2026-06-12 ranking study
-	# (`repro/ranking_study_2026_06_12/`) found the lowest-`err` candidate is the truth-near
-	# one in EVERY M1 "matter" cell at 1em6 — `:err_only`, the full production
-	# `:sat_neg1_err` path, and every other scheme give IDENTICAL 10/10 top-1 capture (even
-	# when truth-near rows are only 3/244 of the pool). So the simplest honest scheme is the
-	# default; the S2 cleverness is unnecessary on a correct residual.
-	# (Pre-fix trade-off, retained for context only — reflects the broken err: ≤1e-4
-	#  `:err_only` 69.7% vs `:sat_neg1_err` 60.2%; ≤1e-2 `:err_only` ~83.6% vs ~86.6%.
-	#  See repro/polish_regression_2026_05_19/FINDINGS.md.)
-	#
-	# Options:
-	#   :err_only         — DEFAULT. Sort by data residual `err` (SSE) ascending. Correct +
-	#                       simplest now that `err` is one consistent unit across all sources.
-	#   :sat_neg1_err     — (saturation_count, is_untagged, err). Legacy "S2": demote
-	#                       bound-pegged rows first, then untagged provenance
-	#                       (`polish_source_hc_idx == -1`/nothing), then residual. Built for
-	#                       the broken-err candidate distribution; kept selectable. Requires
-	#                       user-provided opt_lb/opt_ub to fully activate.
-	#   :sat_err          — (saturation_count, err). Saturation-demotion without is_untagged.
-	#   :lognorm_err      — (Σ log²(p), err). Bound-free experimental. Falsified in probe4b
-	#                       (truth values genuinely far from 1 get penalized).
-	#   :lognorm_neg1_err — (Σ log²(p), is_untagged, err).
-	rank_strategy::Symbol = :err_only
-
-	# Output-stage clustering method. `:identifiable_subspace` (default) does
-	# two-stage clustering: rough basin separation at a coarse threshold, then
-	# within-basin MAD-normalized L∞ merging at `subspace_cluster_eps`. This
-	# collapses 50+ near-duplicate rows along practical-non-identifiability axes
-	# (e.g. slow_fast's 50 mirror-basin rows that differ only on xA/xB/eB) while
-	# preserving algebraically-distinct basins. `:bit_identical` restores the
-	# legacy 1e-5 relative-distance dedup. Full-space dedup ALWAYS applies when
-	# algebraic siblings may be present — pools produced by successful branch
-	# completion AND any pool with detected/declared algebraic_multiplicity ≥ 2
-	# (raw M≥2 pools carry siblings too; completion can fail on its single
-	# default anchor). Merely enabling `branch_completion` does not override
-	# this option. See `cluster_solutions_identifiable_subspace` and
-	# `_cluster_output_candidates`.
-	cluster_method::Symbol = :identifiable_subspace
+	# Output-stage clustering is two-stage: rough basin separation at a coarse
+	# threshold, then within-basin MAD-normalized L∞ merging at
+	# `subspace_cluster_eps`. This collapses near-duplicate rows along
+	# practical-non-identifiability axes while preserving algebraically distinct
+	# basins. Full-space dedup at `clustering_threshold` applies instead when
+	# algebraic siblings may be present (successful branch completion, or a
+	# detected/declared algebraic_multiplicity ≥ 2). See
+	# `cluster_solutions_identifiable_subspace` and `_cluster_output_candidates`.
 	# Rough-cluster threshold for stage-1 (basin identification). 1.0 = parameters
 	# differ by more than the mean magnitude (i.e. different basins). Tight
 	# enough that distinct algebraic solutions stay separate.
@@ -493,32 +459,19 @@ Base.@kwdef struct EstimationOptions
 	branch_diversity_selection::Bool = true
 	branch_diversity_eps::Float64 = 0.01
 
-	# Algebraic branch completion (default-on as of 2026-05-27). When a system has
+	# Algebraic branch completion. When a system has
 	# algebraic_multiplicity > 1, ODEPE uses the normal candidate pool only to
 	# choose an anchor, then solves the SI-template equations with exact jets
 	# implied by that anchor and replaces the returned pool with the verified
-	# algebraic sibling set. Regression-clean with it on; generic-branch-coverage
-	# benefit is being confirmed by the Wallaby/Quoll M>1 ablations.
+	# algebraic sibling set.
 	branch_completion::Bool = true
 	branch_completion_max_anchors::Int = 1
 	branch_completion_residual_tol::Float64 = 1e-6
-
-	# Instrumentation (opt-in): if non-nothing, dump the raw HC candidate list
-	# (after process_raw_solution err computation, before pre-polish clustering)
-	# as a CSV to this path. Used for offline branch-clustering analysis.
-	dump_raw_candidates_path::Union{Nothing, String} = nothing
-
-	# Instrumentation (opt-in): if non-nothing, dump the full polished candidate
-	# list from `_polish_batch_from_context` (one row per polished cluster rep)
-	# BEFORE any downstream clustering (cluster_solutions / _detect_branches).
-	# Each row carries `polish_source_hc_idx` linking back to a raw_candidates.csv row.
-	dump_polished_path::Union{Nothing, String} = nothing
 
 	# Multi-shot Parameters
 	shooting_points::Int = 12
 	shooting_warp::Bool = true                   # true = exponential warp, false = equidistant
 	shooting_warp_beta::Float64 = 3.0            # warp strength (0≈uniform, 3=default)
-	point_hint::Float64 = 0.5
 
 	# Derivative and Reconstruction Parameters
 
@@ -527,18 +480,16 @@ Base.@kwdef struct EstimationOptions
 	polish_solver_solutions::Bool = true
 	polish_solver_jacobian::Symbol = :forwarddiff
 	polish_solver_chunk_size::Int = 1
-	# Default chosen 2026-05 after the polish bake-off
-	# (see temp_plans/2026-05-01_local_polish_default_recommendation.md): bounded
-	# LeastSquaresOptim Levenberg-Marquardt in per-variable transformed coordinates.
-	# Switch to `PolishNewtonTrust` to restore the legacy scalar-loss polish path.
-	polish_method::PolishMethod = PolishLSOBoundedLog
+	# Default: bounded LeastSquaresOptim Levenberg–Marquardt in per-variable
+	# transformed coordinates.
+	polish_method::PolishMethod = PolishLeastSquares
 	polish_maxiters::Int = 100
 	opt_maxiters::Int = 10000
 	opt_lb::Union{Nothing, Vector{Float64}} = nothing
 	opt_ub::Union{Nothing, Vector{Float64}} = nothing
 	opt_ad_backend::Symbol = :forward
-	polish_maxtime::Float64 = 3600.0         # Per-solution wall-clock timeout (seconds). Bumped 300→3600 in 2026-05-13: with bounded concurrency each polish sees a fair CPU share and converges in <100s on most cells, but stiff/multi-basin cases (flexible_arm, fhn) need substantially more wall-time to escape singular limits.
-	polish_max_concurrency::Int = Threads.nthreads()  # Maximum number of polish tasks running in parallel. Defaults to Threads.nthreads() so each polish gets a fair CPU share. Prevents thread contention from slowing each polish ~N/T× when many candidates are submitted at once (each polish does heavy ForwardDiff Jacobian assembly via ODE integration; competing for cores left every polish stuck at maxtime in the 2026-05 numbat benchmark).
+	polish_maxtime::Float64 = 3600.0         # Per-solution wall-clock timeout (seconds). With bounded concurrency most polishes finish in well under 100 s, but stiff or multi-basin models can need much longer to escape singular limits.
+	polish_max_concurrency::Int = Threads.nthreads()  # Maximum number of polish tasks running in parallel. Defaults to Threads.nthreads() so each polish gets a fair CPU share. Prevents thread contention from slowing each polish ~N/T× when many candidates are submitted at once (each polish assembles ForwardDiff Jacobians through ODE integration; when they compete for cores, every polish can run into polish_maxtime).
 	polish_divergence_factor::Float64 = 10.0 # Stop if loss > initial_loss * this
 	polish_stagnation_window::Int = 50       # Stop if no improvement in N iters
 	polish_ode_maxiters::Int = 5000          # ODE solver maxiters inside polish loss (DiffEq default: 100000)
@@ -560,23 +511,18 @@ Base.@kwdef struct EstimationOptions
 	# Soft-wall penalty near bounds for residual-mode polish. When
 	# `polish_softwall_lambda > 0`, augments the residual with one row per parameter:
 	# zero in the interior of the bound interval, growing quadratically as the
-	# parameter approaches either bound. Targets bound-saturation pathologies
-	# (e.g. biohydrogenation k10 hitting upper bound) without biasing interior
-	# solutions. Default ON after 2026-05-15 fresh-look investigation showed:
-	# (1) on bioh_6_1em6, eliminates k10 saturation 97/100 → 0/100 and lifts
-	#     rank-1 oracle 9.18 → 4.19 (2.2× improvement);
-	# (2) λ is essentially on/off — any nonzero value past ~1e-4 gives the same
-	#     effect; ε is the dominant knob;
-	# (3) the penalty zone (at ε=0.10 with bounds [1e-5, 10]) is values outside
-	#     roughly [3e-5, 5] — well outside typical benchmark truth values, so
-	#     this is a no-op on cells without saturation pathology.
+	# parameter approaches either bound. Targets parameters that run onto a bound
+	# during refinement (e.g. biohydrogenation's k10), without biasing interior
+	# solutions. λ acts almost as an on/off switch: any value past about 1e-4 has
+	# the same effect, and ε sets the width of the penalty zone. With ε = 0.10 and
+	# bounds [1e-5, 10], the penalty applies only outside roughly [3e-5, 5].
 	# Set both to 0.0 to disable. See polish_residual.jl for the exact form.
 	polish_softwall_lambda::Float64 = 1e-2
 	polish_softwall_epsilon::Float64 = 0.10
 
 	# LSO (LeastSquaresOptim.LevenbergMarquardt) trust-region & tolerance knobs.
 	# Negative tolerances mean "use `reltol`/`abstol`". `polish_lso_delta` is the
-	# initial trust-region radius (LSO default is 1.0; the bake-off used 10.0).
+	# initial trust-region radius (LeastSquaresOptim's own default is 1.0).
 	polish_lso_delta::Float64 = 10.0
 	polish_lso_x_tol::Float64 = -1.0
 	polish_lso_f_tol::Float64 = -1.0
@@ -584,10 +530,8 @@ Base.@kwdef struct EstimationOptions
 
 	terminal_fallback::Symbol = :direct_opt   # :none | :direct_opt
 	backsolve_recovery::Symbol = :algebraic_resolve  # :none | :algebraic_resolve
-	t0_state_completion::Symbol = :strict    # :strict | :seed_for_polish
 
-	# Sensitivity-based seed generation (σ_d-aware probing). Off by default until
-	# validation sweep confirms it captures the existing synthesized_finalizer wins.
+	# Sensitivity-based seed generation (σ_d-aware probing). Off by default.
 	# When enabled, computes per-candidate Σ_x = S · diag(σ_d²) · S' and emits
 	# additional polish seeds along significant eigenvectors (sloppy directions),
 	# plus pairwise Mahalanobis-gated blends between candidates.
@@ -609,7 +553,6 @@ Base.@kwdef struct EstimationOptions
 	time_interval::Vector{Float64} = [-0.5, 0.5]
 	noise_level::Float64 = 0.0
 	noise_model::Symbol = :additive
-	uneven_sampling::Bool = false
 	uneven_sampling_times::Vector{Float64} = Float64[]
 
 	# Reproducibility
@@ -618,11 +561,7 @@ Base.@kwdef struct EstimationOptions
 	# Debug and Output Flags
 	nooutput::Bool = true
 	diagnostics::Bool = false
-	debug_solver::Bool = false
-	debug_cas_diagnostics::Bool = false
-	debug_dimensional_analysis::Bool = false
 	profile_phases::Bool = false  # Print per-phase timing/allocation breakdown
-	heartbeat::Bool = true        # Live flushed [HB] phase markers (suppressed by nooutput)
 	progress::Bool = false        # The same phase markers on their own, for a quiet run
 
 	# Feature Flags
@@ -637,19 +576,16 @@ Base.@kwdef struct EstimationOptions
 	uq_failure_policy::Symbol = :return_failed  # :return_failed | :throw
 	uq_noise_source::Symbol = :learned_gp_homoscedastic
 	gp_derivative_lengthscale_factor::Float64 = 1.0
-	si_placeholder_fail_categories::Vector{Symbol} = Symbol[]
 	auto_handle_transcendentals::Bool = true  # Automatically detect and handle sin/cos/exp in equations
 	auto_rescale::Bool = true  # Power-of-2 rescale states/params/observables/data to O(1) before estimation, un-rescale results after (see core/problem_rescaling.jl). Near-identity (mild powers of 2) on already-O(1) models; rescues ill-scaled ones (e.g. raw hiv 43.7→1.2e-3). Set false to disable.
 	auto_filter_interpolators::Bool = true  # Filter AAA-family interpolators (S2/AAAD/AAADOld) by data-driven σ̂ before the SP loop
-	synthesize_aggregate_candidates::Bool = true  # Inject per-component median/mean/trim25 aggregates of SP, MP, SP∪MP candidates as extra polish seeds before clustering. Sidecar at artifacts/diagnostics/<model>/synthesis_log.csv.
-	gp_s3_refinement::Bool = false  # If true, each GP interpolator also produces an S3 (GP→AAA→MLE) barycentric
+	synthesize_aggregate_candidates::Bool = true  # Inject per-component median/mean/trim25 aggregates of SP, MP, SP∪MP candidates as extra polish seeds before clustering. Logged to artifacts/diagnostics/<model>/synthesis_log.csv when diagnostics = true.
 	s3_adapt_k::Float64 = 10.0     # Noise multiplier for S3 adaptive tolerance (higher = fewer support points)
 
 	# HomotopyContinuation Specific
 	use_parameter_homotopy::Bool = true  # Use parameter homotopy for multi-shot (track solutions between points)
 	use_column_scaling::Bool = true  # Data-driven per-order column (variable) rescaling for the parameterized HC
-	# solve. ON by default (validated: regression 446/446 unchanged, no recovery regression on the 9-system
-	# benchmark; see docs/internal/2026-05-27_column_scaling_and_backsolve_resolve.md). Rescales each unknown x = s.*x̂ using per-derivative-order observable-derivative
+	# solve. Rescales each unknown x = s.*x̂ using per-derivative-order observable-derivative
 	# magnitudes (order-0 vars left at 1.0), solves the rescaled system (Newton polytopes / mixed volume unchanged),
 	# and unscales solutions by s. Benign (~identity) when observable-derivative magnitudes are ~O(1). Tames the
 	# ~1e7 jet-coordinate dynamic range that defeats unscaled polyhedral tracking on stiff/transient systems.
@@ -664,14 +600,15 @@ Base.@kwdef struct EstimationOptions
 	# Multi-shot parameter-transition tracking mode (points i>1). :gamma_straight tracks
 	# F(·;p_start)→F(·;p_target) via HC.jl's fixed-system StraightLineHomotopy WITH the γ-trick
 	# (H = γ·t·F(·;p_start) + (1−t)·F(·;p_target)) — a discriminant-avoiding path that lands EXACTLY at
-	# the real target; robust where the old straight parameter path collapses (receptor: truth+swap
-	# 10/10 vs 4/16). :parameter = HC.jl ParameterHomotopy (old straight real parameter path, no γ — for
-	# A/B + escape). :gamma_straight_fallback = :parameter first, then γ-straight instead of a fresh
-	# solve on path loss (strictly dominates :parameter). :generic_start (NOW DEFAULT, aggressive quoll build) seeds from a
+	# the real target; robust where the old straight parameter path collapses (on the receptor model
+	# it lands 10 of 10 paths where that path lands 4 of 16). :parameter = HC.jl ParameterHomotopy (old
+	# straight real parameter path, no γ, kept for comparison). :gamma_straight_fallback = :parameter first,
+	# then γ-straight instead of a fresh solve on path loss (strictly dominates :parameter).
+	# :generic_start (the default) seeds from a
 	# generic COMPLEX parameter point p0 (off the discriminant ⇒ full generic root count N, well-conditioned)
 	# then fans out by tracking p0→each real point — robust to a deficient point-1 solve, and makes the count
 	# target the true N (fixing the initial_solution_count anchor). Falls back to per-point fresh+γ chain.
-	homotopy_tracking_mode::Symbol = :generic_start  # DEFAULT flipped gamma_straight→generic_start for the aggressive quoll build; generic solve is hoisted to run ONCE over all interpolators (single-point + multipoint)
+	homotopy_tracking_mode::Symbol = :generic_start  # The generic solve runs once and serves every interpolator (single-point and multipoint)
 	gamma_max_seeds::Int = 5  # γ-straight: try up to this many random γ seeds, keep the most-complete result
 	gamma_seed::Int = 0       # γ RNG seed: 0 ⇒ deterministic per-problem auto-seed (reproducible); >0 ⇒ that exact seed; <0 ⇒ entropy
 
@@ -691,10 +628,9 @@ end
 
 # Single source of truth for option-bridge fallbacks: internal solver paths that
 # receive a plain options Dict must default missing keys to THESE struct
-# defaults, never to hardcoded literals (which silently drift — the 2026-07
-# review found `use_column_scaling` falling back to false and
-# `homotopy_tracking_mode` to :gamma_straight while the struct defaults are
-# true / :generic_start). Constructed once at load; read-only.
+# defaults, never to hardcoded literals, which silently drift: `use_column_scaling`
+# once fell back to false and `homotopy_tracking_mode` to :gamma_straight while
+# the struct defaults are true / :generic_start. Constructed once at load; read-only.
 const _OPT_STRUCT_DEFAULTS = EstimationOptions()
 
 """
@@ -705,11 +641,9 @@ Convert SystemSolverMethod enum to actual solver function.
 function get_solver_function(method::SystemSolverMethod)
 	if method == SolverHC
 		return solve_with_hc
-	elseif method == SolverNLOpt
-		return solve_with_nlopt
-	elseif method == SolverFastNLOpt
+	elseif method == SolverLevenbergMarquardt
 		return solve_with_fast_nlopt
-	elseif method == SolverRobust
+	elseif method == SolverTrustRegion
 		return solve_with_robust
 	else
 		error("Unknown solver method: $method")
@@ -734,7 +668,7 @@ function get_interpolator_function(method::InterpolatorMethod, custom::Union{Not
 	if custom !== nothing
 		return custom
 	end
-	if method == InterpolatorAAAD
+	if method == InterpolatorAAA
 		return aaad
 	elseif method == InterpolatorAAADGPR
 		return aaad_gpr_pivot
@@ -742,9 +676,9 @@ function get_interpolator_function(method::InterpolatorMethod, custom::Union{Not
 		return aaad_old_reliable
 	elseif method == InterpolatorFHD
 		return fhdn(5)  # Default to degree 5 FHD
-	elseif method == InterpolatorAGPUQ
+	elseif method == InterpolatorGPUncertainty
 		return agp_gpr_uq
-	elseif method == InterpolatorAGPRobust
+	elseif method == InterpolatorGP
 		return agp_gpr_robust
 	elseif method == InterpolatorAGPRobustRQ
 		return (xs, ys) -> agp_gpr_robust(xs, ys; kernel_type=:rq)
@@ -752,8 +686,6 @@ function get_interpolator_function(method::InterpolatorMethod, custom::Union{Not
 		return (xs, ys) -> agp_gpr_robust(xs, ys; kernel_type=:se_plus_rq)
 	elseif method == InterpolatorAGPRobustSExRQ
 		return (xs, ys) -> agp_gpr_robust(xs, ys; kernel_type=:se_times_rq)
-	elseif method == InterpolatorAGPRobustMatern52
-		return (xs, ys) -> agp_gpr_robust(xs, ys; kernel_type=:matern52)
 	elseif method == InterpolatorS2AAAMLE
 		return s2_aaa_mle_interpolator
 	# --- S3 Adaptive tolerance ---
@@ -769,9 +701,6 @@ function get_interpolator_function(method::InterpolatorMethod, custom::Union{Not
 	elseif method == InterpolatorS3AdaptSExRQ
 		k = s3_adapt_k
 		return (xs, ys) -> s3_adapt_se_times_rq_interpolator(xs, ys; k = k)
-	elseif method == InterpolatorS3AdaptMatern52
-		k = s3_adapt_k
-		return (xs, ys) -> s3_adapt_matern52_interpolator(xs, ys; k = k)
 	# --- S3 BIC model selection ---
 	elseif method == InterpolatorS3BICSE
 		return s3_bic_se_interpolator
@@ -781,30 +710,10 @@ function get_interpolator_function(method::InterpolatorMethod, custom::Union{Not
 		return s3_bic_se_plus_rq_interpolator
 	elseif method == InterpolatorS3BICSExRQ
 		return s3_bic_se_times_rq_interpolator
-	elseif method == InterpolatorS3BICMatern52
-		return s3_bic_matern52_interpolator
-	# --- Old S3 names (deprecated, forward to adaptive) ---
-	elseif method == InterpolatorS3SE
-		k = s3_adapt_k
-		return (xs, ys) -> s3_adapt_se_interpolator(xs, ys; k = k)
-	elseif method == InterpolatorS3RQ
-		k = s3_adapt_k
-		return (xs, ys) -> s3_adapt_rq_interpolator(xs, ys; k = k)
-	elseif method == InterpolatorS3SEpRQ
-		k = s3_adapt_k
-		return (xs, ys) -> s3_adapt_se_plus_rq_interpolator(xs, ys; k = k)
-	elseif method == InterpolatorS3SExRQ
-		k = s3_adapt_k
-		return (xs, ys) -> s3_adapt_se_times_rq_interpolator(xs, ys; k = k)
-	elseif method == InterpolatorS3Matern52
-		k = s3_adapt_k
-		return (xs, ys) -> s3_adapt_matern52_interpolator(xs, ys; k = k)
 	elseif method == InterpolatorChebyshevAICc
 		return chebyshev_aicc
 	elseif method == InterpolatorChebyshevBIC
 		return chebyshev_bic
-	elseif method == InterpolatorFourierAdaptive
-		return fourier_adaptive
 	else
 		error("Unknown interpolator method: $method")
 	end
@@ -816,75 +725,30 @@ end
 Convert an InterpolatorMethod enum value to a Symbol for tagging results.
 """
 function interpolator_method_to_symbol(method::InterpolatorMethod)
-	method == InterpolatorAAAD && return :aaad
+	method == InterpolatorAAA && return :aaad
 	method == InterpolatorAAADGPR && return :aaad_gpr
 	method == InterpolatorAAADOld && return :aaad_old
 	method == InterpolatorFHD && return :fhd
-	method == InterpolatorAGPUQ && return :agp_uq
-	method == InterpolatorAGPRobust && return :agp_robust
+	method == InterpolatorGPUncertainty && return :agp_uq
+	method == InterpolatorGP && return :agp_robust
 	method == InterpolatorAGPRobustRQ && return :agp_robust_rq
 	method == InterpolatorAGPRobustSEpRQ && return :agp_robust_se_plus_rq
 	method == InterpolatorAGPRobustSExRQ && return :agp_robust_se_times_rq
-	method == InterpolatorAGPRobustMatern52 && return :agp_robust_matern52
 	method == InterpolatorS2AAAMLE && return :s2_aaa_mle
-	method == InterpolatorS3SE && return :s3_se
-	method == InterpolatorS3RQ && return :s3_rq
-	method == InterpolatorS3SEpRQ && return :s3_se_plus_rq
-	method == InterpolatorS3SExRQ && return :s3_se_times_rq
-	method == InterpolatorS3Matern52 && return :s3_matern52
 	method == InterpolatorS3AdaptSE && return :s3_adapt_se
 	method == InterpolatorS3AdaptRQ && return :s3_adapt_rq
 	method == InterpolatorS3AdaptSEpRQ && return :s3_adapt_se_plus_rq
 	method == InterpolatorS3AdaptSExRQ && return :s3_adapt_se_times_rq
-	method == InterpolatorS3AdaptMatern52 && return :s3_adapt_matern52
 	method == InterpolatorS3BICSE && return :s3_bic_se
 	method == InterpolatorS3BICRQ && return :s3_bic_rq
 	method == InterpolatorS3BICSEpRQ && return :s3_bic_se_plus_rq
 	method == InterpolatorS3BICSExRQ && return :s3_bic_se_times_rq
-	method == InterpolatorS3BICMatern52 && return :s3_bic_matern52
 	method == InterpolatorChebyshevAICc && return :chebyshev_aicc
 	method == InterpolatorChebyshevBIC && return :chebyshev_bic
-	method == InterpolatorFourierAdaptive && return :fourier_adaptive
 	method == InterpolatorCustom && return :custom
 	return :unknown
 end
 
-"""
-	is_gp_interpolator(method::InterpolatorMethod) -> Bool
-
-Returns true if the interpolator method is a GP-based method that supports S3 refinement.
-"""
-function is_gp_interpolator(method::InterpolatorMethod)::Bool
-	return method in (InterpolatorAGPRobust, InterpolatorAGPRobustRQ,
-	                  InterpolatorAGPRobustSEpRQ, InterpolatorAGPRobustSExRQ,
-	                  InterpolatorAGPRobustMatern52,
-	                  InterpolatorAGPUQ)
-end
-
-"""
-	is_matern_interpolator(method::InterpolatorMethod) -> Bool
-
-Returns true if the interpolator is Matérn-5/2, which is only C² smooth and
-cannot produce valid 3rd+ order derivatives from raw GP output.
-"""
-function is_matern_interpolator(method::InterpolatorMethod)::Bool
-	return method in (InterpolatorAGPRobustMatern52,
-	                  InterpolatorS3Matern52, InterpolatorS3AdaptMatern52, InterpolatorS3BICMatern52)
-end
-
-"""
-	s3_symbol(method::InterpolatorMethod) -> Symbol
-
-Map a GP interpolator method to its S3 companion tag symbol.
-"""
-function s3_symbol(method::InterpolatorMethod)::Symbol
-	method == InterpolatorAGPRobust && return :s3_adapt_se
-	method == InterpolatorAGPRobustRQ && return :s3_adapt_rq
-	method == InterpolatorAGPRobustSEpRQ && return :s3_adapt_se_plus_rq
-	method == InterpolatorAGPRobustSExRQ && return :s3_adapt_se_times_rq
-	method == InterpolatorAGPRobustMatern52 && return :s3_adapt_matern52
-	return :s3_unknown
-end
 
 """
 	resolve_interpolator_list(opts::EstimationOptions) -> Vector{Tuple{InterpolatorMethod, Union{Nothing, Function}}}
@@ -906,28 +770,13 @@ function resolve_interpolator_list(opts::EstimationOptions)
 		end
 	end
 
-	# Backward compat: auto-expand GP methods when gp_s3_refinement=true
-	if opts.gp_s3_refinement
-		@warn "gp_s3_refinement is deprecated. Add InterpolatorS3AdaptSE etc. to your interpolators list directly." maxlog=1
-		gp_to_s3 = Dict(
-			InterpolatorAGPRobust => InterpolatorS3AdaptSE,
-			InterpolatorAGPRobustRQ => InterpolatorS3AdaptRQ,
-			InterpolatorAGPRobustSEpRQ => InterpolatorS3AdaptSEpRQ,
-			InterpolatorAGPRobustSExRQ => InterpolatorS3AdaptSExRQ,
-			InterpolatorAGPRobustMatern52 => InterpolatorS3AdaptMatern52,
-		)
-		for (m, _) in copy(result)
-			haskey(gp_to_s3, m) && push!(result, (gp_to_s3[m], nothing))
-		end
-	end
-
 	# Optional derivative-oriented undersmoothing for the exact AGPUQ route.
 	# The default leaves the public function object and estimator behavior alone.
 	if opts.gp_derivative_lengthscale_factor != 1.0
 		factor = opts.gp_derivative_lengthscale_factor
 		for i in eachindex(result)
 			method, custom = result[i]
-			if method == InterpolatorAGPUQ && isnothing(custom)
+			if method == InterpolatorGPUncertainty && isnothing(custom)
 				result[i] = (
 					method,
 					(xs, ys) -> agp_gpr_uq(
@@ -952,10 +801,9 @@ above their respective noise thresholds. Logs a `@warn` for each method
 dropped. Returns the filtered list (possibly empty — caller is responsible
 for fallback).
 
-Thresholds (empirically calibrated on `forced_lotka_volterra_0_1em2`,
-2026-05-05):
+Thresholds (calibrated empirically on a forced Lotka–Volterra model):
 - `InterpolatorS2AAAMLE`: drop when σ̂ > 1e-4
-- `InterpolatorAAAD`, `InterpolatorAAADOld`: drop when σ̂ > 1e-5
+- `InterpolatorAAA`, `InterpolatorAAADOld`: drop when σ̂ > 1e-5
 """
 function _apply_noise_filter(list::AbstractVector, σ̂::Float64)
 	THRESHOLD_S2     = 1e-4
@@ -967,7 +815,7 @@ function _apply_noise_filter(list::AbstractVector, σ̂::Float64)
 			@warn "[INTERP-GATE] Skipping S2AAAMLE: σ̂=$σ̂ > threshold $THRESHOLD_S2"
 			continue
 		end
-		if (method == InterpolatorAAAD || method == InterpolatorAAADOld) && σ̂ > THRESHOLD_AAAD
+		if (method == InterpolatorAAA || method == InterpolatorAAADOld) && σ̂ > THRESHOLD_AAAD
 			@warn "[INTERP-GATE] Skipping $method: σ̂=$σ̂ > threshold $THRESHOLD_AAAD"
 			continue
 		end
@@ -982,29 +830,20 @@ end
 Map any GP-based interpolator method to its kernel type, or `nothing` if not GP-based.
 """
 function _gp_kernel_of(method::InterpolatorMethod)::Union{Nothing, Symbol}
-	method == InterpolatorAGPRobust && return :se
+	method == InterpolatorGP && return :se
 	method == InterpolatorAGPRobustRQ && return :rq
 	method == InterpolatorAGPRobustSEpRQ && return :se_plus_rq
 	method == InterpolatorAGPRobustSExRQ && return :se_times_rq
-	method == InterpolatorAGPRobustMatern52 && return :matern52
-	# Old S3 names
-	method == InterpolatorS3SE && return :se
-	method == InterpolatorS3RQ && return :rq
-	method == InterpolatorS3SEpRQ && return :se_plus_rq
-	method == InterpolatorS3SExRQ && return :se_times_rq
-	method == InterpolatorS3Matern52 && return :matern52
 	# S3 Adaptive
 	method == InterpolatorS3AdaptSE && return :se
 	method == InterpolatorS3AdaptRQ && return :rq
 	method == InterpolatorS3AdaptSEpRQ && return :se_plus_rq
 	method == InterpolatorS3AdaptSExRQ && return :se_times_rq
-	method == InterpolatorS3AdaptMatern52 && return :matern52
 	# S3 BIC
 	method == InterpolatorS3BICSE && return :se
 	method == InterpolatorS3BICRQ && return :rq
 	method == InterpolatorS3BICSEpRQ && return :se_plus_rq
 	method == InterpolatorS3BICSExRQ && return :se_times_rq
-	method == InterpolatorS3BICMatern52 && return :matern52
 	return nothing
 end
 
@@ -1014,25 +853,12 @@ end
 Returns true if the interpolator method is an S3 composite (GP→AAA→MLE).
 """
 function _is_s3_method(method::InterpolatorMethod)::Bool
-	return method in (InterpolatorS3SE, InterpolatorS3RQ, InterpolatorS3SEpRQ,
-	                  InterpolatorS3SExRQ, InterpolatorS3Matern52,
-	                  InterpolatorS3AdaptSE, InterpolatorS3AdaptRQ, InterpolatorS3AdaptSEpRQ,
-	                  InterpolatorS3AdaptSExRQ, InterpolatorS3AdaptMatern52,
-	                  InterpolatorS3BICSE, InterpolatorS3BICRQ, InterpolatorS3BICSEpRQ,
-	                  InterpolatorS3BICSExRQ, InterpolatorS3BICMatern52)
-end
-
-"""
-	_is_s3_adapt_method(method::InterpolatorMethod) -> Bool
-
-Returns true for S3 adaptive-tolerance methods (including deprecated old S3 names).
-"""
-function _is_s3_adapt_method(method::InterpolatorMethod)::Bool
 	return method in (InterpolatorS3AdaptSE, InterpolatorS3AdaptRQ, InterpolatorS3AdaptSEpRQ,
-	                  InterpolatorS3AdaptSExRQ, InterpolatorS3AdaptMatern52,
-	                  InterpolatorS3SE, InterpolatorS3RQ, InterpolatorS3SEpRQ,
-	                  InterpolatorS3SExRQ, InterpolatorS3Matern52)
+	                  InterpolatorS3AdaptSExRQ,
+	                  InterpolatorS3BICSE, InterpolatorS3BICRQ, InterpolatorS3BICSEpRQ,
+	                  InterpolatorS3BICSExRQ)
 end
+
 
 """
 	_is_s3_bic_method(method::InterpolatorMethod) -> Bool
@@ -1041,7 +867,7 @@ Returns true for S3 BIC model-selection methods.
 """
 function _is_s3_bic_method(method::InterpolatorMethod)::Bool
 	return method in (InterpolatorS3BICSE, InterpolatorS3BICRQ, InterpolatorS3BICSEpRQ,
-	                  InterpolatorS3BICSExRQ, InterpolatorS3BICMatern52)
+	                  InterpolatorS3BICSExRQ)
 end
 
 """
@@ -1058,16 +884,6 @@ function _make_cached_gp_func(kernel_type::Symbol, cache::Dict{UInt64, Any})
 	end
 end
 
-"""
-	_make_cached_s3_func(kernel_type, cache) -> Function
-
-Create a closure that reuses a cached GP (if available) for S3 refinement.
-On cache miss, fits the GP internally.
-DEPRECATED: use `_make_cached_s3_adapt_func` instead.
-"""
-function _make_cached_s3_func(kernel_type::Symbol, cache::Dict{UInt64, Any})
-	return _make_cached_s3_adapt_func(kernel_type, cache)
-end
 
 """
 	_make_cached_s3_adapt_func(kernel_type, cache; k=10.0) -> Function
@@ -1108,7 +924,7 @@ end
 """
 	_inject_gp_caching!(interpolator_list; s3_adapt_k=10.0)
 
-For interpolator methods that share a GP kernel (e.g., AGPRobust + S3SE both use SE),
+For interpolator methods that share a GP kernel (e.g., AGPRobust + S3AdaptSE both use SE),
 inject closure-wrapped functions that share a `Dict` cache so the GP is fitted only once.
 """
 function _inject_gp_caching!(interpolator_list::Vector{Tuple{InterpolatorMethod, Union{Nothing, Function}}};
@@ -1183,7 +999,7 @@ For scalar `Optimization.solve`-based methods (legacy default `PolishNewtonTrust
 plus `PolishBFGS`/`PolishLBFGS`) returns a zero-arg constructor — the call site
 does `optimizer_type()` to instantiate.
 
-For residual-mode methods (`PolishLSOBoundedLog`, `PolishFastLMBoundedLog`) returns
+For residual-mode methods (`PolishLeastSquares`, `PolishFastLMBoundedLog`) returns
 a tagged tuple `(kind::Symbol, factory)` consumed by `_polish_single_residual`.
 The kinds are `:lso_direct` (LeastSquaresOptim) and `:fastlm_direct` (FastLevenbergMarquardt).
 """
@@ -1194,7 +1010,7 @@ function get_polish_optimizer(method::PolishMethod)
 		return BFGS
 	elseif method == PolishLBFGS
 		return LBFGS
-	elseif method == PolishLSOBoundedLog
+	elseif method == PolishLeastSquares
 		return (:lso_direct, () -> LeastSquaresOptim.LevenbergMarquardt())
 	elseif method == PolishFastLMBoundedLog
 		return (:fastlm_direct, () -> nothing)
@@ -1232,7 +1048,7 @@ This is useful for temporarily overriding specific options.
 # Examples
 ```julia
 base_opts = EstimationOptions()
-new_opts = merge_options(base_opts; abstol=1e-10, debug_solver=true)
+new_opts = ODEParameterEstimation.merge_options(base_opts; abstol = 1e-10, diagnostics = true)
 ```
 """
 function merge_options(base::EstimationOptions; kwargs...)
@@ -1264,9 +1080,9 @@ function _options_from_keywords(keywords)
 	if !isempty(unknown)
 		names = join(("`$name`" for name in unknown), ", ", " and ")
 		verb = length(unknown) == 1 ? "is not an estimation option" : "are not estimation options"
-		# The single-interpolator options were removed on 2026-10-06.
+		# `interpolator` and `custom_interpolator` were options before 1.0.
 		hint = any(in(unknown), (:interpolator, :custom_interpolator)) ?
-			" Interpolators are given as a list, as in `interpolators = [InterpolatorAAAD]`." : ""
+			" Interpolators are given as a list, as in `interpolators = [InterpolatorAAA]`." : ""
 		throw(ArgumentError("$names $verb.$hint `?EstimationOptions` lists the options."))
 	end
 	return EstimationOptions(; keywords...)
@@ -1275,12 +1091,12 @@ end
 """
 	validate_options(opts::EstimationOptions) -> Bool
 
-Validate that the options struct has sensible values.
-Throws warnings for potentially problematic configurations.
+Check the options. Each problem is logged: as an error when the options cannot
+work, as a warning when they work but are unwise.
 
 # Returns
-- `true` if options are valid
-- `false` if there are critical issues
+- `true` if the options can be used
+- `false` if any of them cannot
 """
 function validate_options(opts::EstimationOptions)
 	valid = true
@@ -1297,7 +1113,7 @@ function validate_options(opts::EstimationOptions)
 	end
 
 	if isempty(opts.interpolators)
-		@error "interpolators is empty. List at least one, such as [InterpolatorAAAD]."
+		@error "interpolators is empty. List at least one, such as [InterpolatorAAA]."
 		valid = false
 	else
 		required_custom = count(==(InterpolatorCustom), opts.interpolators)
@@ -1328,27 +1144,21 @@ function validate_options(opts::EstimationOptions)
 		valid = false
 	end
 
-	# Check point_hint
-	if opts.point_hint < 0 || opts.point_hint > 1
-		@error "point_hint must be in [0, 1]"
-		valid = false
-	end
-
 	# Check optimization bounds
 	if !isnothing(opts.opt_lb) && !isnothing(opts.opt_ub)
 		if length(opts.opt_lb) != length(opts.opt_ub)
 			@error "Optimization bounds must have the same length"
 			valid = false
-		end
-		if any(opts.opt_lb .> opts.opt_ub)
+		elseif any(opts.opt_lb .> opts.opt_ub)
 			@error "Lower bounds must not exceed upper bounds"
 			valid = false
 		end
 	end
 
 	# Check polish safeguard parameters
-	if opts.polish_maxtime <= 0
-		@warn "polish_maxtime must be positive; using default (3600s)"
+	if !(opts.polish_maxtime > 0)
+		@error "polish_maxtime must be positive (got $(opts.polish_maxtime)); use Inf for no limit"
+		valid = false
 	end
 	if opts.polish_stagnation_window < 5
 		@warn "polish_stagnation_window < 5 is too aggressive; may stop prematurely"
@@ -1401,14 +1211,6 @@ function validate_options(opts::EstimationOptions)
 		@error "terminal_fallback must be :none or :direct_opt"
 		valid = false
 	end
-	if !(opts.rank_strategy in (:sat_neg1_err, :sat_err, :err_only, :lognorm_err, :lognorm_neg1_err))
-		@error "rank_strategy must be one of :sat_neg1_err, :sat_err, :err_only, :lognorm_err, :lognorm_neg1_err (got $(opts.rank_strategy))"
-		valid = false
-	end
-	if !(opts.cluster_method in (:identifiable_subspace, :bit_identical))
-		@error "cluster_method must be :identifiable_subspace or :bit_identical (got $(opts.cluster_method))"
-		valid = false
-	end
 	if !(opts.homotopy_tracking_mode in (:parameter, :gamma_straight, :gamma_straight_fallback, :generic_start))
 		@error "homotopy_tracking_mode must be :parameter, :gamma_straight, :gamma_straight_fallback, or :generic_start (got $(opts.homotopy_tracking_mode))"
 		valid = false
@@ -1445,10 +1247,6 @@ function validate_options(opts::EstimationOptions)
 		@error "backsolve_recovery must be :none or :algebraic_resolve"
 		valid = false
 	end
-	if !(opts.t0_state_completion in (:strict, :seed_for_polish))
-		@error "t0_state_completion must be :strict or :seed_for_polish"
-		valid = false
-	end
 
 	# Check data parameters
 	if opts.datasize < 3
@@ -1464,8 +1262,19 @@ function validate_options(opts::EstimationOptions)
 		@error "noise_level must be non-negative"
 		valid = false
 	end
-	if !(opts.noise_model in (:relative, :multiplicative, :additive, :homoskedastic, :additive_homoskedastic, :none))
-		@error "noise_model must be :relative, :multiplicative, :additive, :homoskedastic, :additive_homoskedastic, or :none"
+
+	times = opts.uneven_sampling_times
+	if !isempty(times)
+		if length(times) != opts.datasize
+			@error "uneven_sampling_times must have datasize = $(opts.datasize) entries (got $(length(times)))"
+			valid = false
+		elseif !issorted(times; lt = <=)
+			@error "uneven_sampling_times must be increasing"
+			valid = false
+		end
+	end
+	if !(opts.noise_model in (:additive, :relative, :none))
+		@error "noise_model must be :additive, :relative or :none"
 		valid = false
 	end
 
@@ -1498,14 +1307,6 @@ function validate_options(opts::EstimationOptions)
 	if opts.polish_solver_chunk_size < 0
 		@error "polish_solver_chunk_size must be nonnegative"
 		valid = false
-	end
-
-	if opts.t0_state_completion != :strict && opts.flow != FlowStandard
-		@info "t0_state_completion is ignored outside FlowStandard"
-	end
-
-	if opts.t0_state_completion == :seed_for_polish && !opts.polish_solutions
-		@warn "t0_state_completion=:seed_for_polish requires polish_solutions=true to be useful"
 	end
 
 	if !isnothing(opts.seed) && opts.gamma_seed < 0
@@ -1544,16 +1345,11 @@ function validate_options(opts::EstimationOptions)
 	end
 	if opts.compute_uncertainty
 		configured = resolve_interpolator_list(opts)
-		if !any(first(pair) == InterpolatorAGPUQ for pair in configured)
-			@warn "compute_uncertainty=true but no exact UQ-capable interpolator is configured. Add InterpolatorAGPUQ explicitly; the estimator pool will not be changed automatically."
+		if !any(first(pair) == InterpolatorGPUncertainty for pair in configured)
+			@warn "compute_uncertainty=true but no exact UQ-capable interpolator is configured. Add InterpolatorGPUncertainty explicitly; the estimator pool will not be changed automatically."
 		end
 	end
 
-	invalid_placeholder_categories = [cat for cat in opts.si_placeholder_fail_categories if !(cat in SI_PLACEHOLDER_VALID_CATEGORIES)]
-	if !isempty(invalid_placeholder_categories)
-		@error "Unknown si_placeholder_fail_categories: $(invalid_placeholder_categories)"
-		valid = false
-	end
 
 	return valid
 end
@@ -1561,12 +1357,9 @@ end
 """
 	print_options(io::IO, opts::EstimationOptions; compact=false)
 
-Pretty-print the options struct.
-
-# Arguments
-- `io::IO`: Output stream
-- `opts::EstimationOptions`: Options to print
-- `compact::Bool`: If true, only print non-default values
+Print every option and its value, grouped by topic. With `compact = true`, print
+only the options that differ from their defaults, and the defaults beside them;
+this is how `EstimationOptions` values show themselves.
 """
 function print_options(io::IO, opts::EstimationOptions; compact = false)
 	defaults = EstimationOptions()
@@ -1577,25 +1370,26 @@ function print_options(io::IO, opts::EstimationOptions; compact = false)
 		("Solver and Algorithm", [:system_solver, :ode_solver, :interpolators]),
 		("Tolerances", [:abstol, :reltol]),
 		("Solution Validation", [:clustering_threshold]),
-		("Multi-shot", [:shooting_points, :shooting_warp, :shooting_warp_beta, :point_hint]),
+		("Multi-shot", [:shooting_points, :shooting_warp, :shooting_warp_beta]),
 		("Optimization", [:polish_solutions, :polish_solver_solutions, :polish_solver_jacobian, :polish_solver_chunk_size, :polish_method, :polish_maxiters, :opt_maxiters,
 			:opt_lb, :opt_ub, :opt_ad_backend, :polish_maxtime, :polish_divergence_factor, :polish_stagnation_window, :polish_ode_maxiters]),
-		("Rescue Policy", [:terminal_fallback, :backsolve_recovery, :t0_state_completion]),
-		("Data Sampling", [:datasize, :time_interval, :noise_level, :uneven_sampling,
+		("Rescue Policy", [:terminal_fallback, :backsolve_recovery]),
+		("Data Sampling", [:datasize, :time_interval, :noise_level, :noise_model,
 			:uneven_sampling_times]),
 		("Reproducibility", [:seed]),
-		("Debug Flags", [:nooutput, :diagnostics, :progress, :debug_solver, :debug_cas_diagnostics,
-			:debug_dimensional_analysis, :profile_phases]),
+		("Debug Flags", [:nooutput, :diagnostics, :progress, :profile_phases]),
 		("Feature Flags", [:flow, :use_si_template, :save_system,
 			:compute_uncertainty, :uq_failure_policy, :uq_noise_source,
-			:gp_derivative_lengthscale_factor, :si_placeholder_fail_categories,
-			:auto_handle_transcendentals, :gp_s3_refinement]),
+			:gp_derivative_lengthscale_factor,
+			:auto_handle_transcendentals]),
 		("System Construction", [:system_construction_policy, :construction_candidate_limit,
 			:construction_beam_width, :construction_compute_mixed_volume]),
 		("HomotopyContinuation", [:use_parameter_homotopy, :hc_real_tol, :hc_show_progress, :homotopy_tracking_mode, :gamma_max_seeds, :gamma_seed, :use_multipoint, :multipoint_n_points, :multipoint_max_pairs, :multipoint_pair_strategy]),
 		("StructuralIdentifiability", [:si_probability, :si_fix_strategy]),
 		("File I/O", [:save_filepath]),
 	]
+	grouped = Set(Iterators.flatten(last.(categories)))
+	push!(categories, ("Other", [f for f in fieldnames(EstimationOptions) if !(f in grouped)]))
 
 	for (category, fields) in categories
 		printed_header = false
@@ -1628,7 +1422,3 @@ end
 
 # Define show method for pretty printing
 Base.show(io::IO, opts::EstimationOptions) = print_options(io, opts; compact = true)
-
-# get_solver_options_dict (the legacy options::Dict bridge) was removed 2026-06-10;
-# its orphaned fields were deleted in the 2026-08-12 dead-options cleanup
-# (save_filepath survived and is now wired as the saved-systems base directory).

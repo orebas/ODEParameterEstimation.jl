@@ -1,4 +1,6 @@
 using ODEParameterEstimation
+using ODEParameterEstimation: EstimationFlow, InterpolatorMethod, InterpolatorS3AdaptSE,
+    InterpolatorChebyshevAICc, PolishFastLMBoundedLog, PolishNewtonTrust
 using Symbolics
 using Test
 using Logging
@@ -6,6 +8,8 @@ using HomotopyContinuation
 using ModelingToolkit
 using OrderedCollections
 using Random
+
+include("support/model_fixtures.jl")
 
 @testset "Fast Core Contracts" begin
     @testset "Ordered ODE construction" begin
@@ -46,10 +50,9 @@ using Random
         merged = ODEParameterEstimation.merge_options(
             base;
             shooting_points = 2,
-            interpolators = [InterpolatorAGPRobust, InterpolatorS3AdaptSE],
+            interpolators = [InterpolatorGP, InterpolatorS3AdaptSE],
             terminal_fallback = :direct_opt,
             backsolve_recovery = :algebraic_resolve,
-            t0_state_completion = :strict,
         )
 
         @test merged.flow == FlowStandard
@@ -58,7 +61,7 @@ using Random
 
         resolved = ODEParameterEstimation.resolve_interpolator_list(merged)
         @test length(resolved) == 2
-        @test first.(resolved) == [InterpolatorAGPRobust, InterpolatorS3AdaptSE]
+        @test first.(resolved) == [InterpolatorGP, InterpolatorS3AdaptSE]
 
         custom_interp = (xs, ys) -> ODEParameterEstimation.aaad(xs, ys)
         custom_opts = EstimationOptions(
@@ -71,7 +74,7 @@ using Random
         @test first(resolved_custom)[2] === custom_interp
 
         plural_custom_opts = EstimationOptions(
-            interpolators = [InterpolatorCustom, InterpolatorAAAD, InterpolatorCustom],
+            interpolators = [InterpolatorCustom, InterpolatorAAA, InterpolatorCustom],
             custom_interpolators = Function[custom_interp, custom_interp],
         )
         @test ODEParameterEstimation.validate_options(plural_custom_opts)
@@ -88,7 +91,6 @@ using Random
         @test ODEParameterEstimation.compute_shooting_indices(3, 21; warp = false) == [1, 11, 21]
         @test merged.terminal_fallback == :direct_opt
         @test merged.backsolve_recovery == :algebraic_resolve
-        @test merged.t0_state_completion == :strict
         branch_completion_opts = EstimationOptions(
             branch_completion = true,
             branch_completion_max_anchors = 2,
@@ -111,14 +113,9 @@ using Random
         )
         @test ODEParameterEstimation.validate_options(redundant_terminal_fallback)
 
-        invalid_seed_policy = EstimationOptions(t0_state_completion = :maybe)
-        @test !ODEParameterEstimation.validate_options(invalid_seed_policy)
-
         invalid_uq_policy = EstimationOptions(uq_failure_policy = :maybe)
         @test !ODEParameterEstimation.validate_options(invalid_uq_policy)
 
-        invalid_placeholder_policy = EstimationOptions(si_placeholder_fail_categories = [:not_a_real_category])
-        @test !ODEParameterEstimation.validate_options(invalid_placeholder_policy)
         @test !ODEParameterEstimation.validate_options(EstimationOptions(branch_completion_max_anchors = 0))
         @test !ODEParameterEstimation.validate_options(EstimationOptions(branch_completion_residual_tol = -1.0))
         @test EstimationOptions().system_construction_policy == :noise_frontier
@@ -139,7 +136,7 @@ using Random
         public_names = names(ODEParameterEstimation; all = false, imported = false)
         @test :solve_with_monodromy ∉ public_names
         @test :aaad_in_testing ∉ public_names
-        # `estimate` was a third, until it became the short entry point (2026-10-06).
+        # `estimate` was a third, until it became the short entry point.
         @test :estimate in public_names
         @test ODEParameterEstimation.estimate isa Function
     end
@@ -228,7 +225,6 @@ using Random
                 template_DD;
                 interpolants = interpolants,
                 time_index = 2,
-                diagnostics = false,
                 prune_overdetermined = false,
                 substitute_trfn = true,
             )
@@ -258,6 +254,75 @@ using Random
         @test string.(combined_symb) == string.([template_equations[1], template_equations[3]])
         @test source_indices == [1, 3]
         @test points == [2, 2]
+    end
+
+    @testset "Surplus template equations are dropped from the end" begin
+        @independent_variables t
+        @variables x(t) y(t) y0 y1 x0
+
+        # y = x = 2t + 1, so at t = 1: y0 = 3, y1 = 2, and every equation says x0 = 3.
+        template_equations = Num[x0 - y0, 2 * x0 - 3 * y1, x0^2 - 3 * y0]
+        inst = with_logger(NullLogger()) do
+            ODEParameterEstimation.instantiate_si_template_equations(
+                template_equations,
+                [y ~ x],
+                OrderedDict{Any, Any}("t" => [0.0, 1.0, 2.0]),
+                Dict{Any, Int}(y0 => 0, y1 => 1),
+                (obs_lhs = [[y0], [y1]],);
+                interpolants = Dict{Any, Any}(Symbolics.diff2term(x) => (τ -> 2.0 * τ + 1.0)),
+                time_index = 2,
+                prune_overdetermined = true,
+            )
+        end
+
+        @test inst.source_indices == [1]
+        @test isequal(only(inst.equations), x0 - 3.0)
+        @test Set(Num.(inst.vars)) == Set([x0])
+    end
+
+    @testset "Re-solve fallback: substitute single-unknown equations, then solve the rest" begin
+        @variables x1 x2 x3
+        cascade(equations, vars) = with_logger(NullLogger()) do
+            ODEParameterEstimation._cascade_resolve(equations, vars, OrderedDict{Symbol, Float64}())
+        end
+        values_of(result, k) = Dict(zip(string.(result.state_vars), result.solutions[k]))
+
+        # x1 alone; then x1 and x2 in turn.
+        full = cascade(Num[x1 - 2, x1 * x2 - 6], Any[x1, x2])
+        @test full.cascading_status == :full
+        @test full.status == :cascade_full_solution
+        @test values_of(full, 1)["x1"] ≈ 2.0
+        @test values_of(full, 1)["x2"] ≈ 3.0
+
+        # x1 = 2, and homotopy continuation solves the two left: x3 = -1 ± √5, x2 = x3 + 1.
+        system = Num[x1 - 2, x1 * x2 + x3^2 - 6, x2 - x3 - 1]
+        merged = cascade(system, Any[x1, x2, x3])
+        @test merged.cascading_status == :merged
+        @test merged.status == :cascade_hc_merged
+        @test length(merged.solutions) == 2
+        @test all(isempty, merged.missing_vars_per_solution)
+        for k in 1:2
+            v = values_of(merged, k)
+            @test v["x1"] ≈ 2.0
+            @test v["x2"] ≈ v["x3"] + 1
+            @test v["x1"] * v["x2"] + v["x3"]^2 ≈ 6
+        end
+        @test sort([values_of(merged, k)["x3"] for k in 1:2]) ≈ [-1 - sqrt(5), -1 + sqrt(5)]
+
+        # x1 = 2 leaves one equation in two unknowns: a partial answer naming the rest.
+        partial = cascade(Num[x1 - 2, x1 * x2 + x3 - 5], Any[x1, x2, x3])
+        @test partial.cascading_status == :partial
+        @test partial.status == :cascade_partial_solution
+        @test string.(partial.state_vars) == ["x1"]
+        @test only(only(partial.solutions)) ≈ 2.0
+        @test Set(string.(only(partial.missing_vars_per_solution))) == Set(["x2", "x3"])
+        @test :remaining_system_underdetermined in partial.notes
+
+        # No equation has a single unknown.
+        none = cascade(Num[x1 * x2 - 1], Any[x1, x2])
+        @test none.cascading_status == :failed
+        @test isempty(none.solutions)
+        @test :cascade_found_no_substitutions in none.notes
     end
 
     @testset "HC conversion accepts empty parameter lists" begin
@@ -318,7 +383,7 @@ using Random
             nooutput = true,
             diagnostics = false,
             save_system = false,
-            interpolators = [InterpolatorAAAD],
+            interpolators = [InterpolatorAAA],
             polish_solver_solutions = false,
             polish_solutions = false,
         )
@@ -334,7 +399,6 @@ using Random
             states = ident.states,
             params = ident.params,
             infolevel = 0,
-            placeholder_fail_categories = opts.si_placeholder_fail_categories,
         )
         interp_func = ODEParameterEstimation.get_interpolator_function(only(opts.interpolators))
         interpolants = ODEParameterEstimation.create_interpolants(
@@ -460,6 +524,29 @@ using Random
         @test mp.selected.is_square
         @test any(endswith(string(v), "_pt2") for v in vcat(mp.selected.solve_vars, mp.selected.data_vars))
 
+        # The pool's unknowns are sorted by name: the random rank probes are
+        # assigned by position, and Symbolics' own order follows hash values
+        # that change between Julia versions.
+        mp_pool = ODEParameterEstimation._noise_build_pool(pep, setup, si_template; n_points = 2)
+        @test issorted(string.(mp_pool.instantiated_vars))
+
+        # Rank probes tie each value to a variable's name, not its place in the list.
+        probe_names_a, probe_names_b = [:k2, :k1, :x0], [:x0, :k2, :k1]
+        probe_a = ODEParameterEstimation._probe_point(MersenneTwister(7), probe_names_a, 3.0)
+        probe_b = ODEParameterEstimation._probe_point(MersenneTwister(7), probe_names_b, 3.0)
+        @test Dict(zip(probe_names_a, probe_a)) == Dict(zip(probe_names_b, probe_b))
+
+        # So validating a candidate at data values gives the same rank and singular
+        # values whatever order its unknowns are listed in.
+        mp_values = [1.0 + 0.1 * i for i in eachindex(mp.selected.data_vars)]
+        validation_fwd = ODEParameterEstimation.validate_noise_frontier_instantiation(
+            mp.selected.equations, mp.selected.solve_vars, mp.selected.data_vars, mp_values)
+        validation_rev = ODEParameterEstimation.validate_noise_frontier_instantiation(
+            mp.selected.equations, reverse(mp.selected.solve_vars), mp.selected.data_vars, mp_values)
+        @test validation_fwd.rank == validation_rev.rank
+        @test validation_fwd.sigma_min ≈ validation_rev.sigma_min
+        @test validation_fwd.sigma_max ≈ validation_rev.sigma_max
+
         mpt = ODEParameterEstimation.build_noise_frontier_multipoint_template(
             pep,
             setup,
@@ -513,7 +600,7 @@ using Random
             construction_compute_mixed_volume = false,
             construction_candidate_limit = 8,
             construction_beam_width = 4,
-            interpolators = [InterpolatorAAAD, InterpolatorChebyshevAICc],
+            interpolators = [InterpolatorAAA, InterpolatorChebyshevAICc],
             polish_solver_solutions = false,
             polish_solutions = false,
             synthesize_aggregate_candidates = false,
@@ -589,14 +676,14 @@ using Random
 
     @testset "Polish method dispatch" begin
         # New residual-mode methods are recognized
-        @test ODEParameterEstimation.is_residual_polish_method(PolishLSOBoundedLog)
+        @test ODEParameterEstimation.is_residual_polish_method(PolishLeastSquares)
         @test ODEParameterEstimation.is_residual_polish_method(PolishFastLMBoundedLog)
         @test !ODEParameterEstimation.is_residual_polish_method(PolishNewtonTrust)
         @test !ODEParameterEstimation.is_residual_polish_method(PolishBFGS)
 
         # `get_polish_optimizer` returns a tagged tuple for residual methods, a plain
         # constructor for scalar methods
-        token_lso = ODEParameterEstimation.get_polish_optimizer(PolishLSOBoundedLog)
+        token_lso = ODEParameterEstimation.get_polish_optimizer(PolishLeastSquares)
         @test token_lso isa Tuple
         @test token_lso[1] === :lso_direct
         # Don't pull `LeastSquaresOptim` into Main scope; check the type name instead.
@@ -731,6 +818,26 @@ using Random
         sampled_maglev = ODEParameterEstimation.sample_problem_data(maglev, maglev_opts)
         @test length(sampled_maglev.data_sample["t"]) == 41
         @test all(length(values) == 41 for (key, values) in sampled_maglev.data_sample if key != "t")
+
+        # Samples are read from the finished solution. A value saved while
+        # solving can be interpolated with the wrong step length on a step
+        # shortened to end the interval (SciML/OrdinaryDiffEq.jl#4655). Under
+        # Julia 1.13.2 this model puts the sample at t = 0.45 in such a step.
+        linear = substr_test()
+        sampled_linear = ODEParameterEstimation.sample_problem_data(linear,
+            EstimationOptions(datasize = 21, noise_level = 0.0, nooutput = true))
+        pa, pb, pbeta = values(linear.p_true)
+        x10, x20, x30 = values(linear.ic)
+        ω = sqrt(pa * pb)
+        τ = sampled_linear.data_sample["t"] .- first(sampled_linear.data_sample["t"])
+        exact = [
+            x10 .* cos.(ω .* τ) .- pa * x20 / ω .* sin.(ω .* τ),
+            x20 .* cos.(ω .* τ) .+ pb * x10 / ω .* sin.(ω .* τ),
+            x30 .* exp.(pa^2 * pb^2 * pbeta .* τ),
+        ]
+        for (measurement, expected) in zip(linear.measured_quantities, exact)
+            @test maximum(abs.(sampled_linear.data_sample[Num(measurement.rhs)] .- expected)) < 1e-10
+        end
     end
 
     @testset "Derivative order guard" begin
@@ -749,7 +856,7 @@ using Random
 
 	@testset "UQ policy helper" begin
 		# Estimator-aware contract: `nothing` is reserved for UQ disabled and is
-		# always a pass-through. Requested failures are typed `UQUnavailable`
+		# always a pass-through. Requested failures are typed `UncertaintyUnavailable`
 		# outcomes (covered in test_estimator_aware_uq.jl).
 		passthrough_opts = EstimationOptions(uq_failure_policy = :return_failed)
 		throw_opts = EstimationOptions(uq_failure_policy = :throw)
@@ -758,13 +865,7 @@ using Random
 		@test ODEParameterEstimation.apply_uq_failure_policy(nothing, throw_opts) === nothing
 	end
 
-    @testset "SI placeholder policy helpers" begin
-        @test !ODEParameterEstimation.should_fail_si_placeholder(:dd_observable_index_oob, Symbol[])
-        @test ODEParameterEstimation.should_fail_si_placeholder(:dd_observable_index_oob, [:dd_observable_index_oob])
-        @test ODEParameterEstimation.should_fail_si_placeholder(:observable_derivative_overflow, [:dd_derivative_unmapped])
-        @test ODEParameterEstimation.should_fail_si_placeholder(:support_jet, [:state_or_input_jet])
-        @test ODEParameterEstimation.should_fail_si_placeholder(:true_unknown_variable, [:unknown_variable])
-
+    @testset "SI placeholder helpers" begin
         z_aux_classification = ODEParameterEstimation.classify_si_ring_variable("z_aux", Dict{String, Int}(), nothing)
         @test z_aux_classification.category == :sian_auxiliary
 
@@ -799,25 +900,6 @@ using Random
         )
         @test length(extended_dd.obs_lhs) >= 4
 
-        placeholder_stats = Dict{Symbol, Vector{String}}()
-        placeholder_map = Dict{Any, Any}()
-        @test_throws ErrorException ODEParameterEstimation._create_si_symbolic_placeholder!(
-            placeholder_map,
-            :fake_var,
-            "fake_var",
-            placeholder_stats,
-            :dd_observable_index_oob;
-            fail_categories = [:dd_observable_index_oob],
-        )
-
-        R, gens = ODEParameterEstimation.Nemo.polynomial_ring(ODEParameterEstimation.Nemo.QQ, ["late_x"])
-        late_poly = gens[1]
-        @test_throws ErrorException ODEParameterEstimation.nemo_to_symbolics(
-            late_poly,
-            Dict();
-            fail_categories = [:late_map_miss],
-        )
-
         R_aux, gens_aux = ODEParameterEstimation.Nemo.polynomial_ring(ODEParameterEstimation.Nemo.QQ, ["z_aux"])
         aux_poly = gens_aux[1]
         aux_sym = ODEParameterEstimation.nemo_to_symbolics(aux_poly, Dict())
@@ -842,8 +924,7 @@ using Random
         @test isempty(fallback_ident.all_unidentifiable)
         @test isempty(fallback_ident.good_DD.all_unidentifiable)
 
-        # Seeded: this was the only unseeded noisy sampling in CI (postcampaign
-        # review P1 / lane-4 flakiness audit).
+        # Seeded: this was the only unseeded noisy sampling in CI.
         Random.seed!(20260610)
         opts = EstimationOptions(
             datasize = 21,
@@ -853,7 +934,7 @@ using Random
             flow = FlowStandard,
             use_si_template = true,
             use_parameter_homotopy = true,
-            interpolators = [InterpolatorAAAD, InterpolatorAGPRobust],
+            interpolators = [InterpolatorAAA, InterpolatorGP],
             save_system = false,
             polish_solver_solutions = true,
             polish_solutions = false,
@@ -872,7 +953,6 @@ using Random
             states = ident.states,
             params = ident.params,
             infolevel = 0,
-            placeholder_fail_categories = opts.si_placeholder_fail_categories,
         )
         interp_spec = first(ODEParameterEstimation.resolve_interpolator_list(opts))
         interp_func = ODEParameterEstimation.get_interpolator_function(interp_spec[1], interp_spec[2])
@@ -896,7 +976,6 @@ using Random
             si_template = si_template,
             time_index = 1,
             diagnostics = false,
-            placeholder_fail_categories = opts.si_placeholder_fail_categories,
         )
         resolve_shoot = ODEParameterEstimation.resolve_states_with_fixed_params(
             pep.model.system,
@@ -911,7 +990,6 @@ using Random
             si_template = si_template,
             time_index = 2,
             diagnostics = false,
-            placeholder_fail_categories = opts.si_placeholder_fail_categories,
         )
 
         # SEIR's t0 resolve now completes (0 missing states); it previously left
@@ -933,7 +1011,6 @@ using Random
             2,
             :aaad,
             1,
-            1.0,
             opts;
             rescue_path = :algebraic_resolve_shoot,
         )
@@ -1155,12 +1232,10 @@ using Random
             analysis,
             EstimationOptions(compute_uncertainty = true, nooutput = true),
         )
-        @test uq_result isa ODEParameterEstimation.UQUnavailable
+        @test uq_result isa ODEParameterEstimation.UncertaintyUnavailable
         @test uq_result.reason == :no_selected_result
         @test isnothing(ODEParameterEstimation._compute_uq_result(
             pep, analysis, EstimationOptions(compute_uncertainty = false, nooutput = true)))
-
-        @test_throws ArgumentError ODEParameterEstimation.solve_parameter_estimation(pep, (;))
     end
 
     @testset "Branch-diverse M selection" begin
@@ -1224,8 +1299,8 @@ using Random
         @test length(multiplicity_one) == 1
         @test multiplicity_one[1] === best
 
-        # The default-on branch_completion flag must not silently override the
-        # configured output clustering method when completion was a no-op.
+        # The default-on branch_completion flag must not switch the output
+        # to full-space clustering when completion was a no-op.
         ordinary_candidates = [
             branch_result(10.0, 10.0, 1.0),
             branch_result(10.01, 10.01, 1.1),
@@ -1233,7 +1308,6 @@ using Random
         ]
         identifiable_opts = EstimationOptions(
             branch_completion = true,
-            cluster_method = :identifiable_subspace,
             rough_cluster_eps = 1.0,
             subspace_cluster_eps = 0.05,
         )
@@ -1243,12 +1317,6 @@ using Random
         )
         @test length(identifiable_clusters) == 1
         @test length(only(identifiable_clusters)) == 3
-
-        bit_identical_clusters = ODEParameterEstimation._cluster_output_candidates(
-            ordinary_candidates,
-            EstimationOptions(branch_completion = true, cluster_method = :bit_identical),
-        )
-        @test length(bit_identical_clusters) == 3
 
         # A pool genuinely replaced by branch completion is the sole exception:
         # keep its observationally equivalent algebraic siblings distinct in
@@ -1274,7 +1342,6 @@ using Random
         # completion feature's bookkeeping.
         m2_raw_opts = EstimationOptions(
             branch_completion = true,
-            cluster_method = :identifiable_subspace,
             rough_cluster_eps = 1.0,
             subspace_cluster_eps = 0.05,
             algebraic_multiplicity = 2,
@@ -1285,10 +1352,9 @@ using Random
         )
         @test length(m2_raw_clusters) == 3
 
-        # ...and M = 1 (globally identifiable) keeps the honored cluster_method.
+        # ...and M = 1 (globally identifiable) keeps identifiable-subspace clustering.
         m1_opts = EstimationOptions(
             branch_completion = true,
-            cluster_method = :identifiable_subspace,
             rough_cluster_eps = 1.0,
             subspace_cluster_eps = 0.05,
             algebraic_multiplicity = 1,
@@ -1300,114 +1366,4 @@ using Random
         @test length(m1_clusters) == 1
     end
 
-    @testset "Multipoint Diagnostic Rendering" begin
-        @test ODEParameterEstimation._multipoint_var_order("y1_4_pt2") == 4
-        @test ODEParameterEstimation._multipoint_var_order("_obs_trfn_0_5_sin_3_pt2") == 3
-
-        empty_blame = NamedTuple{(:data_label, :s_times_dd, :pct_of_predicted), Tuple{String, Float64, Float64}}[]
-        sp_entry = ODEParameterEstimation.ErrorBudgetEntry("a12", :parameter, 1.0, 1.0, 1.0, empty_blame)
-        mp_entry = ODEParameterEstimation.ErrorBudgetEntry("a12", :parameter, 1.0, 0.5, 0.5, empty_blame)
-        sp_eb = ODEParameterEstimation.ErrorBudgetReport(
-            "demo",
-            :single_point,
-            0.75,
-            "aaad_gpr",
-            [sp_entry],
-            ["y1_3"],
-            [1.0],
-            [1.1],
-            [0.1],
-            3,
-            0.01,
-            0.2,
-            false,
-        )
-        mp_eb = ODEParameterEstimation.ErrorBudgetReport(
-            "demo",
-            :multipoint,
-            [0.75, 1.50],
-            "aaad_gpr",
-            [mp_entry],
-            ["y1_2", "y1_2_pt2"],
-            [1.0, 1.0],
-            [1.1, 1.2],
-            [0.1, 0.2],
-            2,
-            3.5,
-            0.3,
-            false,
-        )
-        eq_meta = @NamedTuple{point::Int, is_data::Bool, order::Int}[(point = 1, is_data = false, order = 3)]
-        invalid_analysis = ODEParameterEstimation.MultipointDiagnosticAnalysis(
-            :best_solved_combo,
-            :gate_invalid,
-            "selected fallback combo",
-            [3, 7],
-            [0.75, 1.50],
-            10,
-            4,
-            true,
-            1,
-            0.1,
-            1.0,
-            2.0,
-            false,
-            "the multipoint system is too nonlinear at the selected combination for a trustworthy first-order comparison",
-            ["a12"],
-            ["y1_2", "y1_2_pt2"],
-            2,
-            12,
-            8,
-            5,
-            2,
-            [1, 2, 3, 4, 5, 6, 7, 8],
-            [9, 10, 11, 12],
-            eq_meta,
-        )
-
-        io = IOBuffer()
-        ODEParameterEstimation._write_html_multipoint_comparison_section(io, sp_eb, mp_eb, invalid_analysis)
-        html = String(take!(io))
-        @test occursin("Comparison withheld", html)
-        @test !occursin("<th>Improvement</th>", html)
-
-        warned_analysis = ODEParameterEstimation.MultipointDiagnosticAnalysis(
-            :best_solved_combo,
-            :warn_only,
-            invalid_analysis.selection_reason,
-            invalid_analysis.selected_time_indices,
-            invalid_analysis.selected_t_values,
-            invalid_analysis.candidate_combo_count,
-            invalid_analysis.solved_combo_count,
-            invalid_analysis.selected_combo_solved,
-            invalid_analysis.selected_combo_solution_count,
-            invalid_analysis.selected_combo_worst_derivative_error,
-            invalid_analysis.selected_combo_true_residual,
-            invalid_analysis.selected_combo_closest_distance,
-            false,
-            invalid_analysis.compare_invalid_reason,
-            invalid_analysis.comparable_unknown_labels,
-            invalid_analysis.actual_data_labels,
-            invalid_analysis.actual_max_deriv_order,
-            invalid_analysis.total_equation_count,
-            invalid_analysis.stripped_equation_count,
-            invalid_analysis.solve_var_count,
-            invalid_analysis.data_var_count,
-            invalid_analysis.kept_equation_indices,
-            invalid_analysis.dropped_equation_indices,
-            invalid_analysis.eq_metadata,
-        )
-        io = IOBuffer()
-        ODEParameterEstimation._write_html_multipoint_comparison_section(io, sp_eb, mp_eb, warned_analysis)
-        html = String(take!(io))
-        @test occursin("Comparison warning", html)
-        @test occursin("<th>Improvement</th>", html)
-
-        io = IOBuffer()
-        ODEParameterEstimation._write_html_multipoint_selection_section(io, invalid_analysis)
-        html = String(take!(io))
-        @test occursin("Actual Multipoint Data Labels", html)
-        @test occursin("Template Strip Details", html)
-        @test occursin("comparison withheld", lowercase(html))
-    end
 end

@@ -1,6 +1,5 @@
 using OrderedCollections
 using Symbolics
-using OrdinaryDiffEq
 using SciMLBase
 
 """
@@ -84,6 +83,21 @@ struct ParameterEstimationProblem
     p_true::OrderedDict{Symbolics.Num, Float64}
     ic::OrderedDict{Symbolics.Num, Float64}
     unident_count::Int
+end
+
+# The docstring promises "a dictionary" for `data_sample`. A plain `Dict`, with
+# the measured right-hand sides as keys, is converted here; the field's `Union`
+# type would otherwise refuse it. `"t"` is put first.
+function ParameterEstimationProblem(name, model, measured_quantities, data_sample::Dict,
+        recommended_time_interval, solver, p_true, ic, unident_count)
+    ordered = OrderedDict{Union{String, Num}, Vector{Float64}}()
+    haskey(data_sample, "t") && (ordered["t"] = Vector{Float64}(data_sample["t"]))
+    for (key, values) in data_sample
+        key isa AbstractString && key == "t" && continue
+        ordered[key isa AbstractString ? String(key) : Num(key)] = Vector{Float64}(values)
+    end
+    return ParameterEstimationProblem(name, model, measured_quantities, ordered,
+        recommended_time_interval, solver, p_true, ic, unident_count)
 end
 
 # Constants for analysis and clustering
@@ -185,24 +199,39 @@ end
 """
     ResultProvenance
 
-Structured lineage metadata for a parameter-estimation result.
+How a [`ParameterEstimationResult`](@ref) was produced, in its `provenance`
+field.
 
 # Fields
-- `primary_method::Symbol`: `:algebraic` or `:direct_opt`
-- `interpolator_source::Union{Nothing, Symbol}`: Which interpolator produced the candidate
-- `rescue_path::Symbol`: `:none`, `:algebraic_resolve_t0`, `:algebraic_resolve_seeded`, `:direct_opt_fallback`
-- `source_shooting_index::Union{Nothing, Int}`: Shooting-point index that produced the candidate
-- `source_candidate_index::Union{Nothing, Int}`: Stable candidate index within the producing phase
-- `pre_polish_error::Union{Nothing, Float64}`: Error before polishing, when applicable
-- `post_polish_error::Union{Nothing, Float64}`: Error after polishing, when applicable
-- `polish_applied::Bool`: Whether a polishing stage was applied
-- `representative_assignments::OrderedDict{Num, Float64}`: Values assigned only because variables were already known structurally unidentifiable
-- `structural_fix_set::OrderedDict{Num, Float64}`: Representative structural fix set derived from SI structural outputs
-- `template_status::Union{Nothing, Symbol}`: Template dimension status after structural fixing (2026-08: replaced the vestigial residual_fix_set + before/after status pair — no residual-repair mechanism ever existed, so the pair was identical by construction)
-- `equations_dropped_by_rank_trimming::Vector{Int}`: Equation indices removed by rank-based template trimming
-- `practical_identifiability_status::Symbol`: Practical/numerical identifiability assessment status for this flow
-- `numerical_advisory::Union{Nothing, NumericalIdentifiabilityAdvisory}`: Best-effort advisory numerical diagnostics and heuristic recommendations
-- `notes::Vector{Symbol}`: Additional lineage/debug notes
+- `primary_method`: `:algebraic` when the result came from solving the
+  polynomial equations, `:direct_opt` when it came from fitting the model
+  directly.
+- `interpolator_source`: the curve fit whose derivative estimates led to it,
+  as a short label, or `nothing`.
+- `rescue_path`: `:none`, or the recovery that produced it:
+  `:algebraic_resolve_t0`, `:algebraic_resolve_shoot` or
+  `:direct_opt_fallback`.
+- `source_shooting_index`: which of the time points chosen by `shooting_points`
+  the equations were solved at.
+- `source_candidate_index`: its position among the candidates of that stage.
+- `pre_polish_error`, `post_polish_error`: the fit error before and after
+  refinement, when it was refined.
+- `polish_applied`: whether it was refined.
+- `representative_assignments`: values given to quantities only because the
+  data cannot determine them.
+- `structural_fix_set`: the values the undeterminable quantities were fixed at
+  to make the equations solvable.
+- `template_status`: whether, after that, the equations had as many unknowns
+  as equations.
+- `equations_dropped_by_rank_trimming`: equations left out because they were
+  dependent on the others.
+- `practical_identifiability_status`: a numerical check of how well the data
+  determine the values.
+- `numerical_advisory`: further numerical diagnostics, or `nothing`. Its type
+  is internal.
+- `notes`: short labels for anything else that happened along the way.
+
+The remaining fields are internal bookkeeping and may change.
 """
 mutable struct ResultProvenance
     primary_method::Symbol
@@ -229,7 +258,6 @@ mutable struct ResultProvenance
     aggregation_source_indices::Vector{Int}                # indices into the upstream candidate pool that were aggregated
     # Polish-stage HC source index (set by _polish_batch_from_context after polish);
     # 1-based index into the raw HC candidate list passed to _polish_cluster_metadata.
-    # Used for offline branch-clustering analysis (paired with EstimationOptions.dump_raw_candidates_path).
     polish_source_hc_idx::Union{Nothing, Int}
     # Canonical identity of the estimator that produced the current values.
     # Appended for positional-constructor compatibility.
@@ -391,10 +419,9 @@ end
 """
     provenance_metadata_dict(prov::ResultProvenance) -> OrderedDict{String, Any}
 
-Single source of the provenance block written into `odepe_metadata.json` by the
-PEB / experiments benchmark templates. This block used to be copy-pasted into
-~8 template writers across two repos, which produced stragglers on every
-provenance-schema change (2026-08-12 dedup). Values are JSON-friendly (Symbols
+Single source of the provenance block that scripts write into
+`odepe_metadata.json` beside their results, so that every writer uses the same
+schema. Values are JSON-friendly (Symbols
 stringified, OrderedDicts re-keyed by string). Template-local extras
 (parameters, states, all_unidentifiable, …) are merged on top by the caller.
 """
@@ -442,7 +469,8 @@ look one up.
 - `report_time`: the time those states belong to: the first time point of the
   data, or the `initial_time` of an [`ObservationData`](@ref).
 - `err`: the fit error, the sum of squared differences between the data and the
-  simulated model over all series and time points. Results are ranked by it.
+  simulated model over all series and time points, after each series is scaled
+  by a power of two to be of order one (unless `auto_rescale = false`). Results are ranked by it.
 - `all_unidentifiable`: the parameters and initial conditions that the measured
   quantities cannot determine. Their reported values are arbitrary.
 - `unident_dict`: the values those were fixed at while solving.
@@ -473,7 +501,7 @@ mutable struct ParameterEstimationResult
     solution::Union{Nothing, SciMLBase.AbstractODESolution}
     interpolator_source::Union{Nothing, Symbol}   # Which interpolator produced this result
     provenance::ResultProvenance
-    branch_size::Int   # Phase B candidate-reduction: cluster size at output time (1 = singleton or undetected)
+    branch_size::Int   # Cluster size at output time (1 = singleton or undetected)
 
     function ParameterEstimationResult(
         parameters::AbstractDict, states::AbstractDict, at_time, err, return_code, datasize,
@@ -556,7 +584,7 @@ mutable struct DerivativeData
     all_unidentifiable::Set{Num}
 end
 
-# ─── Diagnostic types ──────────────────────────────────────────────────
+# ─── Taylor-polynomial interpolant ─────────────────────────────────────
 
 """
     PerfectInterpolant
@@ -577,329 +605,6 @@ function (p::PerfectInterpolant)(t)
         result = muladd(result, dt, p.coeffs[k])
     end
     return result
-end
-
-"""
-    DerivativeAccuracyReport
-
-Per-observable, per-order comparison of oracle (Taylor) vs production interpolant derivatives.
-"""
-struct DerivativeAccuracyReport
-    model_name::String
-    t_eval::Float64
-    max_required_order::Int
-    entries::Vector{@NamedTuple{obs::String, order::Int, true_val::Float64, interp_val::Float64, rel_error::Float64}}
-    worst_obs::String
-    worst_order::Int
-    worst_rel_error::Float64
-    interpolator_name::String
-end
-
-# Backward-compatible 7-arg constructor (interpolator_name defaults to "unknown")
-function DerivativeAccuracyReport(name, t_eval, max_order, entries, worst_obs, worst_order, worst_err)
-    DerivativeAccuracyReport(name, t_eval, max_order, entries, worst_obs, worst_order, worst_err, "unknown")
-end
-
-"""
-    PolynomialFeasibilityReport
-
-Compares polynomial-system solution counts and residuals when instantiated
-with perfect (oracle) vs production interpolant data.
-
-# Fields
-- `equation_strings`: Human-readable string representation of each polynomial equation
-- `variable_roles`: Maps variable name → role (:parameter, :state_ic, :state_derivative,
-  :data_derivative, :transcendental)
-"""
-struct PolynomialFeasibilityReport
-    model_name::String
-    n_equations::Int
-    n_variables::Int
-    is_square::Bool
-    n_solutions_perfect::Int
-    n_solutions_production::Int
-    true_residual_perfect::Float64
-    true_residual_production::Float64
-    closest_distance_perfect::Float64
-    closest_distance_production::Float64
-    variable_names::Vector{String}
-    equation_strings::Vector{String}
-    variable_roles::Dict{String, Symbol}
-    closest_solution_production::Vector{Float64}  # per-variable x_HC values (closest to truth)
-    true_values::Vector{Float64}                   # per-variable x_true (oracle)
-    # Data variable values for signed IFT validation
-    data_var_labels::Vector{String}                # data variable names (d_1, d_2, ...)
-    data_var_prod::Vector{Float64}                 # d_prod (from production interpolants)
-    data_var_true::Vector{Float64}                 # d_true (from oracle Taylor coefficients)
-end
-
-# Backward-compatible 15-arg constructor (no data variable values)
-function PolynomialFeasibilityReport(
-    model_name, n_equations, n_variables, is_square,
-    n_solutions_perfect, n_solutions_production,
-    true_residual_perfect, true_residual_production,
-    closest_distance_perfect, closest_distance_production,
-    variable_names, equation_strings, variable_roles,
-    closest_solution_production, true_values,
-)
-    return PolynomialFeasibilityReport(
-        model_name, n_equations, n_variables, is_square,
-        n_solutions_perfect, n_solutions_production,
-        true_residual_perfect, true_residual_production,
-        closest_distance_perfect, closest_distance_production,
-        variable_names, equation_strings, variable_roles,
-        closest_solution_production, true_values,
-        String[], Float64[], Float64[],
-    )
-end
-
-# Backward-compatible 13-arg constructor (no per-variable solution data or data vars)
-function PolynomialFeasibilityReport(
-    model_name, n_equations, n_variables, is_square,
-    n_solutions_perfect, n_solutions_production,
-    true_residual_perfect, true_residual_production,
-    closest_distance_perfect, closest_distance_production,
-    variable_names, equation_strings, variable_roles,
-)
-    return PolynomialFeasibilityReport(
-        model_name, n_equations, n_variables, is_square,
-        n_solutions_perfect, n_solutions_production,
-        true_residual_perfect, true_residual_production,
-        closest_distance_perfect, closest_distance_production,
-        variable_names, equation_strings, variable_roles,
-        Float64[], Float64[],
-        String[], Float64[], Float64[],
-    )
-end
-
-# Backward-compatible 11-arg constructor (minimal)
-function PolynomialFeasibilityReport(
-    model_name, n_equations, n_variables, is_square,
-    n_solutions_perfect, n_solutions_production,
-    true_residual_perfect, true_residual_production,
-    closest_distance_perfect, closest_distance_production,
-    variable_names,
-)
-    return PolynomialFeasibilityReport(
-        model_name, n_equations, n_variables, is_square,
-        n_solutions_perfect, n_solutions_production,
-        true_residual_perfect, true_residual_production,
-        closest_distance_perfect, closest_distance_production,
-        variable_names, String[], Dict{String, Symbol}(),
-        Float64[], Float64[],
-        String[], Float64[], Float64[],
-    )
-end
-
-"""
-    ErrorBudgetEntry
-
-Per-unknown signed IFT validation: Δx_predicted = S·Δd vs Δx_actual = x_HC - x_true.
-"""
-struct ErrorBudgetEntry
-    unknown_label::String
-    unknown_role::Symbol                # :parameter, :state_ic, :state_derivative
-    delta_x_actual::Float64             # x_HC[i] - x_true[i] (signed)
-    delta_x_predicted::Float64          # Σⱼ S[i,j]·Δd[j] (signed)
-    prediction_ratio::Float64           # |predicted|/|actual| (1.0 = perfect IFT)
-    blame::Vector{@NamedTuple{data_label::String, s_times_dd::Float64, pct_of_predicted::Float64}}
-end
-
-"""
-    ErrorBudgetReport
-
-Signed IFT validation: explains HC solution errors (Δx = x_HC - x_true) as a linear
-function of data errors (Δd = d_prod - d_true) via the sensitivity matrix S.
-
-Also checks first-order validity by comparing the IFT prediction S·Δd against the
-actual displacement Δx.
-"""
-struct ErrorBudgetReport
-    model_name::String
-    mode::Symbol                        # :single_point or :multipoint
-    t_eval::Union{Float64, Vector{Float64}}
-    interpolator_name::String
-    entries::Vector{ErrorBudgetEntry}
-    # Data variable details (signed)
-    data_labels::Vector{String}
-    data_true::Vector{Float64}          # oracle data values
-    data_prod::Vector{Float64}          # production interpolant values
-    delta_d::Vector{Float64}            # d_prod - d_true (signed)
-    max_deriv_order_used::Int
-    # Nonlinearity and concentration diagnostics
-    sensitivity_nonlinearity::Float64   # ‖Δx_predicted - Δx_actual‖ / ‖Δx_actual‖
-    sensitivity_concentration::Float64  # max column norm of S / ‖S‖_F
-    is_pathological::Bool               # concentration > 0.5
-end
-
-"""
-    SensitivityReport
-
-Jacobian conditioning and root-displacement analysis at the report's
-evaluation point (`value_source`: truth for `:oracle`, the estimate for
-`:estimate`).
-
-# Fields
-- `model_name::String`: Name of the model
-- `jacobian_cond::Float64`: Condition number of the Jacobian
-- `effective_rank::Int`: Numerical rank (SVs above 1e-10 * σ_max)
-- `singular_values::Vector{Float64}`: Full singular value spectrum
-- `root_sensitivity::Float64`: Root displacement ratio
-- `jacobian_matrix::Matrix{Float64}`: Full n_eqs × n_vars Jacobian (rows=equations, cols=variables)
-- `jacobian_row_labels::Vector{String}`: Equation labels, length = n_eqs
-- `jacobian_col_labels::Vector{String}`: Variable names, length = n_vars
-- `jacobian_col_roles::Dict{String, Symbol}`: Variable name → :parameter | :state_ic | etc.
-- `data_sensitivity_matrix::Matrix{Float64}`: n_unknowns × n_data sensitivity dx*/dd via IFT
-- `data_sensitivity_data_labels::Vector{String}`: Data variable names (columns of S)
-- `data_sensitivity_data_roles::Dict{String, Symbol}`: Data var name → role
-- `value_source::Symbol`: Evaluation point provenance — `:oracle` (truth + oracle
-  Taylor jets; calibration/testing diagnostics) or `:estimate` (θ̂/x̂ + GP
-  interpolant jets; the production UQ path, runs on real data)
-"""
-struct SensitivityReport
-    model_name::String
-    jacobian_cond::Float64
-    effective_rank::Int
-    singular_values::Vector{Float64}
-    root_sensitivity::Float64
-    jacobian_matrix::Matrix{Float64}
-    jacobian_row_labels::Vector{String}
-    jacobian_col_labels::Vector{String}
-    jacobian_col_roles::Dict{String, Symbol}
-    data_sensitivity_matrix::Matrix{Float64}
-    data_sensitivity_data_labels::Vector{String}
-    data_sensitivity_data_roles::Dict{String, Symbol}
-    data_sensitivity_unknown_labels::Vector{String}
-    data_sensitivity_unknown_roles::Dict{String, Symbol}
-    value_source::Symbol
-end
-
-# 14-arg constructor (pre-value_source callers; historical reports were oracle-conditioned)
-function SensitivityReport(name, cond, rank, svs, sens, jac_mat, row_labels, col_labels, col_roles,
-        s_mat, d_labels, d_roles, x_labels, x_roles)
-    SensitivityReport(name, cond, rank, svs, sens, jac_mat, row_labels, col_labels, col_roles,
-        s_mat, d_labels, d_roles, x_labels, x_roles, :oracle)
-end
-
-# 12-arg constructor (Phase 2 callers without unknown labels)
-function SensitivityReport(name, cond, rank, svs, sens, jac_mat, row_labels, col_labels, col_roles,
-        s_mat, d_labels, d_roles)
-    SensitivityReport(name, cond, rank, svs, sens, jac_mat, row_labels, col_labels, col_roles,
-        s_mat, d_labels, d_roles, String[], Dict{String, Symbol}())
-end
-
-# Backward-compatible 9-arg constructor (Phase 2 callers without data sensitivity)
-function SensitivityReport(name, cond, rank, svs, sens, jac_mat, row_labels, col_labels, col_roles)
-    SensitivityReport(name, cond, rank, svs, sens, jac_mat, row_labels, col_labels, col_roles,
-        Matrix{Float64}(undef, 0, 0), String[], Dict{String, Symbol}(), String[], Dict{String, Symbol}())
-end
-
-# Backward-compatible 5-arg constructor (legacy callers pass only the first 5 fields)
-function SensitivityReport(name, cond, rank, svs, sens)
-    SensitivityReport(name, cond, rank, svs, sens,
-        Matrix{Float64}(undef, 0, 0), String[], String[], Dict{String, Symbol}(),
-        Matrix{Float64}(undef, 0, 0), String[], Dict{String, Symbol}(), String[], Dict{String, Symbol}())
-end
-
-"""
-    DiagnosticReport
-
-Top-level report aggregating derivative accuracy, polynomial feasibility,
-and sensitivity analyses for a single model.
-"""
-struct DiagnosticReport
-    model_name::String
-    derivative_accuracy::DerivativeAccuracyReport
-    polynomial_feasibility::PolynomialFeasibilityReport
-    sensitivity::SensitivityReport
-    difficulty::Symbol          # :easy, :moderate, :hard, :infeasible
-    bottleneck::String          # human-readable summary
-    timestamp::Dates.DateTime
-    error_budget::Union{Nothing, ErrorBudgetReport}
-end
-
-# Backward-compatible 7-arg constructor (no error_budget)
-function DiagnosticReport(name, da, pf, sr, diff, bn, ts)
-    DiagnosticReport(name, da, pf, sr, diff, bn, ts, nothing)
-end
-
-"""
-    MultipointDiagnosticAnalysis
-
-Structured metadata for multipoint diagnostics and report rendering. This is the
-canonical source of truth for how the multipoint section was selected, whether
-the single-point vs multipoint comparison is trustworthy, and what the stripped
-template actually used.
-"""
-struct MultipointDiagnosticAnalysis
-    selection_policy::Symbol
-    compare_policy::Symbol
-    selection_reason::String
-    selected_time_indices::Vector{Int}
-    selected_t_values::Vector{Float64}
-    candidate_combo_count::Int
-    solved_combo_count::Int
-    selected_combo_solved::Bool
-    selected_combo_solution_count::Int
-    selected_combo_worst_derivative_error::Float64
-    selected_combo_true_residual::Float64
-    selected_combo_closest_distance::Float64
-    compare_is_valid::Bool
-    compare_invalid_reason::String
-    comparable_unknown_labels::Vector{String}
-    actual_data_labels::Vector{String}
-    actual_max_deriv_order::Int
-    total_equation_count::Int
-    stripped_equation_count::Int
-    solve_var_count::Int
-    data_var_count::Int
-    kept_equation_indices::Vector{Int}
-    dropped_equation_indices::Vector{Int}
-    eq_metadata::Vector{@NamedTuple{point::Int, is_data::Bool, order::Int}}
-end
-
-"""
-    ComprehensiveDiagnosticReport
-
-Extended diagnostic report with multi-point, multi-interpolator derivative
-accuracy grid.  `full_reports` holds the full 3-stage reports (best first).
-
-Access the best report via `comp.full_reports[1]` or the `best` property.
-"""
-struct ComprehensiveDiagnosticReport
-    model_name::String
-    full_reports::Vector{DiagnosticReport}     # best first; at least one entry
-    derivative_grid::Vector{DerivativeAccuracyReport}  # one per (interp, t_eval)
-    interpolator_names::Vector{String}
-    eval_points::Vector{Float64}
-    best_interpolator::String
-    best_eval_point::Float64
-    multipoint_error_budget::Union{Nothing, ErrorBudgetReport}
-    multipoint_derivative_accuracy::Vector{DerivativeAccuracyReport}  # per MP eval point
-    multipoint_analysis::Union{Nothing, MultipointDiagnosticAnalysis}
-end
-
-# Backward-compatible 8-arg constructor (no MP derivative accuracy)
-function ComprehensiveDiagnosticReport(name, frs, dg, ins, eps, bi, bep, mp_eb)
-    ComprehensiveDiagnosticReport(name, frs, dg, ins, eps, bi, bep, mp_eb, DerivativeAccuracyReport[], nothing)
-end
-
-# Backward-compatible 7-arg constructor (no multipoint at all)
-function ComprehensiveDiagnosticReport(name, frs, dg, ins, eps, bi, bep)
-    ComprehensiveDiagnosticReport(name, frs, dg, ins, eps, bi, bep, nothing, DerivativeAccuracyReport[], nothing)
-end
-
-# Backward-compatible 9-arg constructor (no multipoint analysis metadata)
-function ComprehensiveDiagnosticReport(name, frs, dg, ins, eps, bi, bep, mp_eb, mp_da)
-    ComprehensiveDiagnosticReport(name, frs, dg, ins, eps, bi, bep, mp_eb, mp_da, nothing)
-end
-
-"""Access the best (first) full diagnostic report."""
-function Base.getproperty(comp::ComprehensiveDiagnosticReport, name::Symbol)
-    if name === :best
-        return getfield(comp, :full_reports)[1]
-    end
-    return getfield(comp, name)
 end
 
 """
@@ -1010,16 +715,33 @@ struct UQBacksolveTransform
     warnings::Vector{String}
 end
 
-"""Common supertype for requested uncertainty-quantification outcomes."""
+"""
+    AbstractUQOutcome
+
+What [`analyze_parameter_estimation_problem`](@ref) returns as its third value
+when `compute_uncertainty = true`: an [`UncertaintyReport`](@ref), or an
+[`UncertaintyUnavailable`](@ref) that says why there is none. Experimental.
+"""
 abstract type AbstractUQOutcome end
 
 """
     UQReliabilityAssessment
 
-Orthogonal reliability axes for a UQ outcome.  These deliberately do not
-collapse software availability, local numerical validity, interval width,
-selection conditioning, and empirical calibration into a single status flag.
-`UncertaintyReport.status` remains as a backward-compatible summary.
+The separate checks on an uncertainty estimate, as returned by
+[`uq_reliability`](@ref). Experimental. Each field is a symbol:
+
+- `availability`: `:available`, `:unavailable`, or `:not_requested`.
+- `numerical_linearization`: `:accepted` when the linear approximation passed
+  its numerical checks, `:degraded` when it did not.
+- `interval_width`: `:narrow` when every standard error is under half its
+  estimate, `:wide` when under twice, `:extreme` beyond that; `:invalid` or
+  `:undefined_scale` when they cannot be compared.
+- `selection_scope`: which estimate the standard errors belong to.
+- `empirical_calibration`: always `:not_assessed_by_single_run` for a report.
+  Whether the intervals cover the truth as often as they should can only be
+  judged over many runs.
+
+`UncertaintyReport`'s `status` sums these up in one value.
 """
 struct UQReliabilityAssessment
     availability::Symbol
@@ -1102,8 +824,15 @@ UQLinearizationDiagnostics() = UQLinearizationDiagnostics(
     :not_recorded, NaN, NaN, NaN, NaN, Int[], false,
 )
 
-"""Typed outcome returned when UQ was requested but cannot be computed honestly."""
-struct UQUnavailable <: AbstractUQOutcome
+"""
+    UncertaintyUnavailable
+
+Returned in place of an [`UncertaintyReport`](@ref) when the uncertainty was
+asked for but cannot be worked out. Experimental. `message` says why, `reason`
+says it as a symbol, and `warnings` lists anything else that went wrong. The
+other fields are internal.
+"""
+struct UncertaintyUnavailable <: AbstractUQOutcome
     model_name::String
     target::Union{Nothing, UQTargetSnapshot}
     reason::Symbol
@@ -1111,24 +840,42 @@ struct UQUnavailable <: AbstractUQOutcome
     warnings::Vector{String}
 end
 
-struct UQComputationError <: Exception
-    outcome::UQUnavailable
+"""
+    UncertaintyError
+
+Thrown instead of returning an [`UncertaintyUnavailable`](@ref) when the uncertainty
+cannot be worked out and the options say `uq_failure_policy = :throw`. Its
+`outcome` field is that `UncertaintyUnavailable`.
+"""
+struct UncertaintyError <: Exception
+    outcome::UncertaintyUnavailable
 end
 
-function Base.showerror(io::IO, err::UQComputationError)
+function Base.showerror(io::IO, err::UncertaintyError)
     print(io, "Uncertainty quantification failed [", err.outcome.reason, "]: ", err.outcome.message)
 end
 
 """
     UncertaintyReport
 
-Propagated parameter uncertainty through the implicit function theorem
-sensitivity matrix.
+Standard errors for the best result, the third value of
+[`analyze_parameter_estimation_problem`](@ref) when `compute_uncertainty = true`.
+Experimental; see [Uncertainty](@ref). The noise that the Gaussian-process curve
+fit finds in the data is carried through to the estimates by a linear
+approximation around them.
 
-Σ_x = S · Σ_d · S' where S = -(∂F/∂x)⁻¹·(∂F/∂d).  For the default package UQ,
-Σ_d is the estimator sampling covariance of the observable jet, conditional on
-learned GP hyperparameters.  Legacy latent GP posterior covariance is kept as a
-separate diagnostic concept.
+# Fields
+- `param_labels`: the names of the parameters and initial conditions, in order.
+- `estimate_values`: their estimated values.
+- `param_std`: their standard errors.
+- `param_covariance`: the covariance matrix, in the same order.
+- `correlation_matrix`: the same, as correlations.
+- `status`: `:ok` when every standard error is under half its estimate,
+  `:wide_ci` when under twice, `:degenerate` beyond that or when the numerical
+  checks failed. [`uq_reliability`](@ref) gives the checks separately.
+- `warnings`: the assumptions behind the numbers, and anything that went wrong.
+
+The other fields record how the numbers were computed and may change.
 """
 struct UncertaintyReport <: AbstractUQOutcome
     model_name::String
@@ -1192,10 +939,12 @@ _uq_selection_scope(target::UQTargetSnapshot) = target.estimand
 """
     uq_reliability(outcome) -> UQReliabilityAssessment
 
-Return the independent reliability axes for a requested UQ outcome.  A single
-run can establish availability and pass local numerical gates, but it cannot
-certify repeated-sampling coverage; empirical calibration therefore remains
-`:not_assessed_by_single_run` for every individual report.
+The separate checks on an uncertainty estimate: whether it was computed, whether
+its linear approximation passed the numerical checks, and how wide the
+intervals are. `outcome` is the third value of
+[`analyze_parameter_estimation_problem`](@ref). Experimental. A single run
+cannot show whether the intervals cover the truth as often as they should, so
+that check always reads as not assessed.
 """
 function uq_reliability(::Nothing)
     return UQReliabilityAssessment(
@@ -1203,7 +952,7 @@ function uq_reliability(::Nothing)
     )
 end
 
-function uq_reliability(outcome::UQUnavailable)
+function uq_reliability(outcome::UncertaintyUnavailable)
     return UQReliabilityAssessment(
         :unavailable, :not_computed, :not_computed,
         _uq_selection_scope(outcome.target), :not_assessed,
@@ -1264,7 +1013,7 @@ _uq_json_safe(value) = value
 """JSON-friendly additive sidecar block for a requested UQ outcome."""
 uq_metadata_dict(::Nothing) = nothing
 
-function uq_metadata_dict(outcome::UQUnavailable)
+function uq_metadata_dict(outcome::UncertaintyUnavailable)
     metadata = OrderedDict{String, Any}(
         "outcome" => "unavailable",
         "model_name" => outcome.model_name,
@@ -1382,62 +1131,6 @@ function UncertaintyReport(
     )
 end
 
-"""
-    ParameterSpreadEntry
-
-Per-parameter statistics across multiple HC solutions — measures practical
-identifiability through cross-solution agreement.
-"""
-struct ParameterSpreadEntry
-    name::String
-    true_val::Float64
-    median::Float64
-    mean::Float64
-    std::Float64
-    cv::Float64              # std / |median| (coefficient of variation)
-    iqr_low::Float64         # 25th percentile
-    iqr_high::Float64        # 75th percentile
-    min_val::Float64
-    max_val::Float64
-    n_solutions::Int
-    is_unidentifiable::Bool
-    classification::Symbol   # :tight (CV<5%), :moderate (5-50%), :loose (>50%)
-end
-
-"""
-    CrossSolutionSpread
-
-Practical identifiability report: how much do parameter estimates vary across
-all HC solutions from different interpolators, shooting points, and SP/MP combos?
-Small spread → practically identifiable. Large spread → practically non-identifiable.
-"""
-struct CrossSolutionSpread
-    model_name::String
-    n_solutions::Int
-    param_spread::Vector{ParameterSpreadEntry}
-    state_spread::Vector{ParameterSpreadEntry}
-end
-
-struct EstimationResultsReport
-    model_name::String
-    n_results::Int
-    best_error::Float64
-    estimation_time_seconds::Float64
-    param_comparison::Vector{@NamedTuple{
-        name::String, true_val::Float64, est_val::Float64,
-        rel_error::Float64, within_ci::Bool, is_unidentifiable::Bool}}
-    state_comparison::Vector{@NamedTuple{
-        name::String, true_val::Float64, est_val::Float64,
-        rel_error::Float64, within_ci::Bool}}
-    best_result::ParameterEstimationResult
-    spread::Union{Nothing, CrossSolutionSpread}
-end
-
-# Backward-compatible 7-arg constructor (no spread)
-function EstimationResultsReport(name, n, err, time, pc, sc, best)
-    EstimationResultsReport(name, n, err, time, pc, sc, best, nothing)
-end
-
 struct TimingPhaseEntry
     name::String
     seconds::Float64
@@ -1450,28 +1143,6 @@ Base.@kwdef struct TimingBreakdown
     total_seconds::Float64 = 0.0
     phases::Vector{TimingPhaseEntry} = TimingPhaseEntry[]
     details::OrderedDict{Symbol, Any} = OrderedDict{Symbol, Any}()
-end
-
-"""
-    BacksolveUQReport
-
-Uncertainty propagation from shooting point through backward ODE integration
-to initial conditions at t₀, using the delta method with a variational-equation
-Jacobian.
-
-Σ_{s(t₀)} = J_g · Σ_{p, s(t_eval)} · J_g' where J_g = ∂g/∂(p, s(t_eval)).
-"""
-struct BacksolveUQReport
-    t_shoot::Float64
-    t0::Float64
-    ic_names::Vector{String}
-    ic_estimated::Vector{Float64}
-    ic_true::Vector{Float64}
-    ic_std::Vector{Float64}          # propagated σ at t=0
-    ic_ci_covers::Vector{Bool}       # |true - est| < 2σ?
-    backsolve_jacobian::Matrix{Float64}  # J_g
-    amplification::Float64           # max singular value of J_g
-    success::Bool
 end
 
 # ─── Multi-point template types ──────────────────────────────────────

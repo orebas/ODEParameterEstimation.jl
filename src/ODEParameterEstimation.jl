@@ -31,7 +31,8 @@ using Optimization, OptimizationOptimJL
 using LeastSquaresOptim
 using FastLevenbergMarquardt
 using OrderedCollections
-using OrdinaryDiffEq
+using OrdinaryDiffEqRosenbrock: Rodas5P
+using OrdinaryDiffEqVerner: AutoVern9, Vern9
 using PrecompileTools
 using Printf
 using Random
@@ -85,7 +86,6 @@ include("core/si_template_integration.jl")  # Template-based SI.jl integration
 include("core/homotopy_continuation.jl")
 include("core/robust_system.jl")  # Reusable polynomial residual/Jacobian kernels
 include("core/solve_with_robust.jl")  # Robust solver with multiple fallbacks
-include("core/pointpicker.jl")
 
 include("core/parameter_estimation_helpers.jl")
 include("core/parameter_estimation.jl")
@@ -101,99 +101,42 @@ include("core/sensitivity_seeds.jl")  # σ_d-aware seed generation (Layer 2)
 include("core/synthesize_aggregates.jl")  # Per-component median/mean/trim25 synthesis of SP+MP aggregates
 include("core/uncertainty_quantification.jl")  # UQ via GP derivative covariances and IFT
 include("core/sampling.jl")
-include("core/svg_plots.jl")
-# diagnostics.jl (5,443 lines) split 2026-06-10 along its section seams (Phase F2);
-# original include order preserved.
+# Taylor coefficients, sensitivities and the uncertainty reports
 include("core/diagnostics/taylor_oracle.jl")
 include("core/diagnostics/feasibility_sensitivity.jl")
-include("core/diagnostics/multipoint_sensitivity.jl")  # estimate-conditioned S over multipoint templates
-include("core/diagnostics/error_budget.jl")
-include("core/diagnostics/orchestrators.jl")
-include("core/diagnostics/html_report.jl")
 include("core/diagnostics/uq_and_reports.jl")
 include("core/diagnostics/estimator_aware_uq.jl")
 include("core/estimate.jl")  # keyword problem constructor, `estimate`, result display
 include("examples/Examples.jl")  # the example models, a submodule
 
-# Export types
-export OrderedODESystem, ParameterEstimationProblem, ParameterEstimationResult, ResultProvenance, EstimatorIdentity, NumericalIdentifiabilityAdvisory, DerivativeData, UnsupportedModelClassError, SamplingFailureError, UnsupportedDerivativeOrderError, TAYLORDIFF_MAX_DERIVATIVE_ORDER
-export provenance_metadata_dict, uq_metadata_dict
-export ObservationSeries, ObservationData, observation_times
+# The names a user writes. Everything else is reached as
+# `ODEParameterEstimation.name`; the `public` names below are supported that way,
+# the rest are internal and may change.
 
-# Export constants
-export package_wide_default_ode_solver, CLUSTERING_THRESHOLD, MAX_ERROR_THRESHOLD, IMAG_THRESHOLD, MAX_SOLUTIONS
+# Setting up a problem
+export ParameterEstimationProblem, create_ordered_ode_system, sample_problem_data
+export ObservationData, ObservationSeries, observation_times
 
-# Export core functions
-export solve_with_hc
-export optimized_multishot_parameter_estimation, solve_with_robust
-export direct_optimization_parameter_estimation
+# Estimating
+export estimate, analyze_parameter_estimation_problem, EstimationOptions
 
-# Export utility functions
-export unpack_ODE, tag_symbol, create_ordered_ode_system
-export add_relative_noise, add_additive_noise, add_synthetic_noise, sample_problem_data, calculate_error_stats
-export analyze_estimation_result, print_stats_table, cluster_solutions
-export clear_denoms, hmcs, analyze_parameter_estimation_problem, estimate
-export aaad, aaad_old_reliable, AAADapprox, GPRapprox, FHDapprox, nth_deriv, nth_deriv_at, aaad_gpr_pivot, fhdn
-export ChebyshevApprox, chebyshev_aicc, chebyshev_bic, FourierApprox, fourier_adaptive
-export InterpolatorMethod, InterpolatorAAAD, InterpolatorAAADGPR, InterpolatorAAADOld, InterpolatorFHD
-export InterpolatorAGPRobust, InterpolatorAGPRobustRQ, InterpolatorAGPRobustSEpRQ, InterpolatorAGPRobustSExRQ, InterpolatorAGPRobustMatern52
-export InterpolatorS2AAAMLE, InterpolatorS3AdaptSE, InterpolatorS3AdaptRQ, InterpolatorS3AdaptSEpRQ, InterpolatorS3AdaptSExRQ, InterpolatorS3AdaptMatern52
-export InterpolatorS3BICSE, InterpolatorS3BICRQ, InterpolatorS3BICSEpRQ, InterpolatorS3BICSExRQ, InterpolatorS3BICMatern52
-export InterpolatorChebyshevAICc, InterpolatorChebyshevBIC, InterpolatorFourierAdaptive, InterpolatorAGPUQ, InterpolatorCustom
-export AGPInterpolator, agp_gpr, agp_gpr_robust, mean_and_var
-export calculate_observable_derivatives, create_interpolants, AbstractInterpolator, solve_with_nlopt, solve_with_fast_nlopt
-export solve_with_hc_parameterized, convert_to_hc_format_with_params, extract_data_variables_from_DD, evaluate_data_vars_at_point
-export MultiPointTemplate, MultiPointEvaluation, build_multipoint_template, evaluate_multipoint_template, solve_multipoint_direct, solve_multipoint_parameterized, select_time_point_pairs
-export select_time_point_pairs_gp_quality, select_time_point_pairs_sensitivity, select_time_point_pairs_homotopy_probed
-export select_time_points_by_conditioning, solve_multipoint_overdetermined
-export NoiseFrontierCandidate, NoiseFrontierResult, build_noise_frontier_system, build_noise_frontier_multipoint_template, evaluate_noise_frontier_data_vars_at_point, instantiate_noise_frontier_candidate, validate_noise_frontier_instantiation, validate_noise_frontier_candidate_at_values, noise_frontier_rows, write_noise_frontier_csv
-
-# Export logging functions
-export configure_logging, log_matrix, log_equations, log_dict
-
-# Export derivative utilities
-export calculate_higher_derivatives, calculate_higher_derivative_terms
-
-# Export transcendental handling
-export detect_transcendentals, transform_pep_for_estimation, TranscendentalInfo
-
-# Export problem rescaling
-export rescale_pep, unrescale_results, ScaleInfo, choose_scales
-
-# Export diagnostic functions and types
-export diagnose, diagnose_model, diagnose_derivative_accuracy, diagnose_polynomial_system, diagnose_sensitivity
-export PerfectInterpolant, DiagnosticReport, ComprehensiveDiagnosticReport, DerivativeAccuracyReport, PolynomialFeasibilityReport, SensitivityReport, MultipointDiagnosticAnalysis
-export EstimationResultsReport, BacksolveUQReport, AbstractUQOutcome, UncertaintyReport, UQUnavailable, UQComputationError, UQTargetSnapshot, UQLinearizationDiagnostics, UQReliabilityAssessment, uq_reliability, JetInfluenceEstimate, StackedJetInfluenceEstimate, PracticalIdentifiabilityIndex, LocalUQSnapshot, UQBacksolveTransform
-export DerivativeUncertaintyEstimate, compute_sigma_d, get_sigma_d, sigma_d_diagonal
-export SensitivitySeedReport, generate_sensitivity_seeds, seed_vectors_to_candidates
-export ErrorBudgetEntry, ErrorBudgetReport, compute_error_budget, compute_multipoint_error_budget
-export ParameterSpreadEntry, CrossSolutionSpread, compute_cross_solution_spread
-export build_perfect_interpolants, compute_oracle_taylor_coefficients, compute_observable_taylor_coefficients
-export TimingPhaseEntry, TimingBreakdown, with_estimation_timing, timing_breakdown_to_dict
-
-# Export UQ (Uncertainty Quantification) functions
-export AGPInterpolatorUQ, agp_gpr_uq, gp_factorization_diagnostics
-export se_kernel_derivative, se_kernel_prior_covariance_matrix, se_kernel_cross_time_covariance_matrix
-export joint_derivative_covariance, joint_derivative_covariance_cross_time, build_observation_covariance
-export gp_derivative_influence_matrix, joint_derivative_estimator_covariance, stacked_jet_index, learned_observation_noise_variance, compute_practical_identifiability_index, physicalize_uncertainty_report, unrescale_uncertainty_report
-export print_uncertainty_results
-
-# The example models are reached as `ODEParameterEstimation.Examples`.
-public Examples
-
-
-# Export the main types and functions
-export EstimationOptions, SystemSolverMethod, PolishMethod, EstimationFlow
+# Option values
+export SolverHC, SolverTrustRegion, SolverLevenbergMarquardt
 export FlowStandard, FlowDirectOpt
-export SolverHC, SolverNLOpt, SolverFastNLOpt, SolverRobust
-export InterpolatorS3SE, InterpolatorS3RQ, InterpolatorS3SEpRQ, InterpolatorS3SExRQ, InterpolatorS3Matern52
-export PolishNewtonTrust, PolishBFGS, PolishLBFGS,
-       PolishLSOBoundedLog, PolishFastLMBoundedLog
-export get_solver_function, get_interpolator_function, get_polish_optimizer, get_ad_backend
-export interpolator_method_to_symbol, resolve_interpolator_list, setup_identifiability, compute_shooting_indices
-export is_gp_interpolator, is_matern_interpolator, s3_symbol, s3_refine_gp, s3_refine_gp_adaptive, s3_refine_gp_bic
-export merge_options, validate_options, print_options
-export compatibility_return_code, sync_result_contract!, lineage_summary
+export PolishLeastSquares, PolishBFGS, PolishLBFGS
+export InterpolatorAAA, InterpolatorGP, InterpolatorGPUncertainty, InterpolatorCustom
+
+# Results, uncertainty and errors
+export ParameterEstimationResult
+export UncertaintyReport, UncertaintyUnavailable, print_uncertainty_results
+export UnsupportedModelClassError, UnsupportedDerivativeOrderError, SamplingFailureError
+
+# Supported, but written with the module name
+public Examples
+public SystemSolverMethod, EstimationFlow, PolishMethod, InterpolatorMethod
+public OrderedODESystem, ResultProvenance
+public AbstractUQOutcome, UncertaintyError, uq_reliability, UQReliabilityAssessment
+public merge_options, validate_options, print_options
 
 include("precompile_workload.jl")  # the estimation that runs while the package is precompiled
 

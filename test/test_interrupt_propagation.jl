@@ -1,9 +1,8 @@
 # Regression: InterruptException (Ctrl-C) must PROPAGATE out of the estimation
 # flow — broad numerical-failure catches may not swallow cancellation.
-# Class fix 2026-07-24: `_rethrow_if_interrupt` guards at every default-path
-# catch (census in repro/hc_threading_mwe_2026_07_22/; external review finding:
-# 0/64 catches filtered InterruptException, turning Ctrl-C into
-# "log, return empty, keep trying fallbacks").
+# `_rethrow_if_interrupt` guards every default-path catch. Before it, no catch
+# filtered InterruptException, which turned Ctrl-C into "log, return empty, keep
+# trying fallbacks".
 
 using ODEParameterEstimation
 using Test
@@ -18,6 +17,27 @@ using Test
 	catch e
 		ODEParameterEstimation._rethrow_if_interrupt(e)
 		error("unreachable: _rethrow_if_interrupt must rethrow InterruptException")
+	end
+
+	# A Ctrl-C that lands in a task reaches the caller wrapped, as a
+	# TaskFailedException, often inside a CompositeException (HomotopyContinuation
+	# tracks paths in tasks). It must propagate all the same.
+	interrupted_task = Threads.@spawn throw(InterruptException())
+	wrapped = try
+		wait(interrupted_task)
+		nothing
+	catch e
+		e
+	end
+	@test wrapped isa TaskFailedException
+	@test ODEParameterEstimation._is_interrupt(wrapped)
+	@test ODEParameterEstimation._is_interrupt(CompositeException([wrapped]))
+	@test !ODEParameterEstimation._is_interrupt(CompositeException([ArgumentError("x")]))
+	@test_throws TaskFailedException try
+		wait(interrupted_task)
+	catch e
+		ODEParameterEstimation._rethrow_if_interrupt(e)
+		error("unreachable: _rethrow_if_interrupt must rethrow a wrapped InterruptException")
 	end
 
 	# End-to-end contract: a cancellation raised deep inside the default flow
@@ -37,4 +57,9 @@ using Test
 	pep = ODEParameterEstimation.Examples.hidden_scale()
 	sampled = ODEParameterEstimation.sample_problem_data(pep, opts)
 	@test_throws InterruptException ODEParameterEstimation.analyze_parameter_estimation_problem(sampled, opts)
+
+	# The same, with the cancellation arriving from a task.
+	opts_task = ODEParameterEstimation.merge_options(opts;
+		custom_interpolators = Function[(args...) -> wait(Threads.@spawn throw(InterruptException()))])
+	@test_throws TaskFailedException ODEParameterEstimation.analyze_parameter_estimation_problem(sampled, opts_task)
 end

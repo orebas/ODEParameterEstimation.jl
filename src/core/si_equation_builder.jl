@@ -196,26 +196,17 @@ function _record_si_symbolic_placeholder!(stats::Dict{Symbol, Vector{String}}, c
 	return nothing
 end
 
-function should_fail_si_placeholder(category::Symbol, fail_categories)::Bool
-	category = canonicalize_si_placeholder_category(category)
-	return category in normalize_si_placeholder_fail_categories(fail_categories)
-end
-
 function _create_si_symbolic_placeholder!(
 	extended_map::Dict,
 	var,
 	var_name::AbstractString,
 	stats::Dict{Symbol, Vector{String}},
 	category::Symbol;
-	fail_categories = Symbol[],
 	infolevel::Integer = 0,
 	message_level::Symbol = :debug,
 	message::AbstractString = "",
 )
 	category = canonicalize_si_placeholder_category(category)
-	if should_fail_si_placeholder(category, fail_categories)
-		error("SI placeholder category $category is configured to hard-fail for variable $var_name. $message")
-	end
 	sym_var = Symbolics.variable(Symbol(var_name))
 	extended_map[var] = sym_var
 	_record_si_symbolic_placeholder!(stats, category, var_name)
@@ -443,7 +434,6 @@ function resolve_si_ring_variable(
 	DD;
 	role_context = nothing,
 	infolevel::Integer = 0,
-	fail_categories = Symbol[],
 	stats = Dict{Symbol, Vector{String}}(),
 )
 	haskey(base_map, var) && return (
@@ -471,7 +461,6 @@ function resolve_si_ring_variable(
 		var_name,
 		stats,
 		category;
-		fail_categories = fail_categories,
 		infolevel = infolevel,
 		message_level = classification.message_level,
 		message = classification.message,
@@ -490,7 +479,6 @@ function build_extended_si_variable_map(
 	DD;
 	role_context = nothing,
 	infolevel::Integer = 0,
-	fail_categories = Symbol[],
 )
 	extended_map = Dict{Nemo.QQMPolyRingElem, Any}()
 	support_var_stats = Dict{Symbol, Vector{String}}()
@@ -510,7 +498,6 @@ function build_extended_si_variable_map(
 			DD;
 			role_context = role_context,
 			infolevel = infolevel,
-			fail_categories = fail_categories,
 			stats = support_var_stats,
 		)
 		extended_map[var] = resolution.symbol
@@ -764,7 +751,6 @@ function get_si_equation_system(
 	_t_convert_to_si_ode_start = time()
 	si_ode, symbol_map, gens = convert_to_si_ode(ode, measured_quantities)
 	equation_builder_timing[:convert_to_si_ode] = time() - _t_convert_to_si_ode_start
-	placeholder_fail_categories = get(kwargs, :placeholder_fail_categories, Symbol[])
 	# Only the polynomial template changes between the detection and fixed
 	# passes. A parameter-fixed model used by state rescue needs fresh analysis.
 	if !isnothing(structural_analysis)
@@ -778,7 +764,7 @@ function get_si_equation_system(
 	# Create mapping from Nemo to MTK types
 	nemo2mtk = Dict(gens .=> symbol_map)
 
-	# Explicit MTK → jet-0 template-variable map (maintainability campaign Phase B).
+	# Explicit MTK → jet-0 template-variable map.
 	# `symbol_map` (MTK symbols) and `gens` (clean ring names) are aligned by
 	# construction in convert_to_si_ode, and the SI template names every jet as
 	# "<clean name>_<order>" — so the jet-0 Symbolics variable for each state/param
@@ -873,7 +859,6 @@ function get_si_equation_system(
 			DD;
 			role_context = role_context,
 			infolevel = infolevel,
-			fail_categories = placeholder_fail_categories,
 		)
 		si_variable_role_summary = si_role_summary_from_stats(si_variable_role_stats)
 		if !isempty(si_variable_role_summary.suspicious_categories)
@@ -897,13 +882,13 @@ function get_si_equation_system(
 
 	_t_nemo_to_symbolics_conversion_start = time()
 	for poly in full_poly_system
-		poly_sym = nemo_to_symbolics(poly, nemo2mtk; fail_categories = placeholder_fail_categories)
+		poly_sym = nemo_to_symbolics(poly, nemo2mtk)
 		push!(full_template_equations, poly_sym)
 	end
 
 	for poly in poly_system
 		# Convert the polynomial to Symbolics
-		poly_sym = nemo_to_symbolics(poly, nemo2mtk; fail_categories = placeholder_fail_categories)
+		poly_sym = nemo_to_symbolics(poly, nemo2mtk)
 
 		if infolevel > 0
 			@debug "Converted polynomial: $(typeof(poly)) -> $(typeof(poly_sym))"
@@ -1445,38 +1430,6 @@ function get_polynomial_system_from_sian(si_ode, params_to_assess; p = 0.99, inf
 	)
 end
 
-"""
-	convert_si_polys_to_symbolics(polys::Vector, symbol_map::Vector, gens::Vector, transcendence_subs::Dict)
-
-Convert Nemo polynomial system back to Symbolics expressions that ODEPE expects.
-"""
-function convert_si_polys_to_symbolics(
-	polys::Vector,
-	symbol_map::Vector,
-	gens::Vector,
-	transcendence_subs::Dict,
-)
-	@info "Converting SI.jl polynomials to Symbolics format"
-
-	# Create mapping from Nemo generators to Symbolics variables
-	nemo_to_sym = Dict(gens .=> symbol_map)
-
-	symbolic_equations = []
-
-	for poly in polys
-		# Apply transcendence substitutions if provided
-		if !isempty(transcendence_subs)
-			poly = Symbolics.substitute(poly, transcendence_subs)
-		end
-
-		# Convert Nemo polynomial to Symbolics
-		sym_eq = nemo_to_symbolics(poly, nemo_to_sym)
-		push!(symbolic_equations, sym_eq)
-	end
-
-	@info "Converted $(length(symbolic_equations)) equations to Symbolics format"
-	return symbolic_equations
-end
 
 """
 	parse_derivative_variable_name(var_name::String)
@@ -1504,8 +1457,8 @@ end
 """
 	parse_jet_label(label::AbstractString) -> Union{Nothing, Tuple{String, Int}}
 
-THE single shared parser for observable/derivative labels (maintainability
-campaign Phase D1). Previously three near-identical copies lived in
+The single shared parser for observable/derivative labels. Previously three
+near-identical copies lived in
 diagnostics.jl, sigma_d.jl and multipoint_template.jl and had to agree for
 Σ_d↔sensitivity column alignment; they now delegate here.
 
@@ -1541,7 +1494,7 @@ end
 
 Convert a Nemo expression to a Symbolics expression using proper term-by-term reconstruction.
 """
-function nemo_to_symbolics(nemo_expr, var_map::Dict; fail_categories = Symbol[])
+function nemo_to_symbolics(nemo_expr, var_map::Dict)
 	# Handle constants
 	if nemo_expr isa Number
 		return nemo_expr
@@ -1556,8 +1509,8 @@ function nemo_to_symbolics(nemo_expr, var_map::Dict; fail_categories = Symbol[])
 
 	# Handle fraction field elements
 	if nemo_expr isa Nemo.Generic.FracFieldElem
-		numer = nemo_to_symbolics(Nemo.numerator(nemo_expr), var_map; fail_categories = fail_categories)
-		denom = nemo_to_symbolics(Nemo.denominator(nemo_expr), var_map; fail_categories = fail_categories)
+		numer = nemo_to_symbolics(Nemo.numerator(nemo_expr), var_map)
+		denom = nemo_to_symbolics(Nemo.denominator(nemo_expr), var_map)
 		return numer / denom
 	end
 
@@ -1597,7 +1550,7 @@ function nemo_to_symbolics(nemo_expr, var_map::Dict; fail_categories = Symbol[])
 			else
 				# Fail fast: substituting a placeholder 1 for an unknown
 				# coefficient silently corrupts the polynomial — strictly worse
-				# than any crash. (Zero occurrences across all repro/PEB logs.)
+				# than any crash.
 				error("Unknown Nemo coefficient type $(typeof(c)) in nemo_to_symbolics — refusing to substitute 1. Value: $c")
 			end
 
@@ -1626,7 +1579,6 @@ function nemo_to_symbolics(nemo_expr, var_map::Dict; fail_categories = Symbol[])
 							var_name,
 							placeholder_stats,
 							late_category;
-							fail_categories = fail_categories,
 							message_level = :warn,
 							message = late_message,
 						)
@@ -1670,6 +1622,3 @@ function nemo_to_symbolics(nemo_expr, var_map::Dict; fail_categories = Symbol[])
 	@error "Cannot convert Nemo expression of type $(typeof(nemo_expr))"
 	return nemo_expr
 end
-
-# Export main functions
-export get_si_equation_system, convert_to_si_ode

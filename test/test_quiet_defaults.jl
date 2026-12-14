@@ -1,5 +1,5 @@
-# A run with default options prints nothing, logs nothing and writes no files
-# (2026-10-06). `progress = true` adds phase lines to a quiet run;
+# A run with default options prints nothing, logs nothing and writes no files.
+# `progress = true` adds phase lines to a quiet run;
 # `nooutput = false` and `diagnostics = true` bring the development output back.
 
 using ODEParameterEstimation
@@ -10,7 +10,7 @@ using Test
 include(joinpath(@__DIR__, "support", "observe_run.jl"))
 
 const _QUICK_OPTS = (;
-	datasize = 31, interpolators = [InterpolatorAAAD], use_parameter_homotopy = false, polish_solutions = false,
+	datasize = 31, interpolators = [InterpolatorAAA], use_parameter_homotopy = false, polish_solutions = false,
 )
 
 @testset "Default options are quiet" begin
@@ -72,6 +72,29 @@ end
 	diagnostics = estimate_with(diagnostics = true)
 	@test !isempty(diagnostics.logs)
 	@test "artifacts" in diagnostics.files
+
+	# Both at once, with every other option at its default, so the printing in
+	# the parameter-homotopy, multipoint and refinement steps runs too.
+	everything = _observe_run(() -> analyze_parameter_estimation_problem(problem,
+		EstimationOptions(datasize = 31, nooutput = false, diagnostics = true)))
+	@test occursin("Starting model: harmonic_oscillator", everything.printed)
+	@test !isempty(everything.logs)
+	@test everything.value[2].best_max_error < 1e-6
+
+	# The polynomial systems, as Julia files, under `saved_systems/` or the
+	# directory asked for. The names have no colons, so Windows can store them.
+	saving(; options...) = _observe_run() do
+		analyze_parameter_estimation_problem(problem, EstimationOptions(; _QUICK_OPTS..., save_system = true, options...))
+		directory = only(readdir())
+		names = readdir(directory)
+		(; directory, names, header = isempty(names) ? "" : readline(joinpath(directory, first(filter(endswith(".jl"), names)))))
+	end
+	saved = saving()
+	@test saved.value.directory == "saved_systems"
+	@test any(endswith(".jl"), saved.value.names)
+	@test !any(name -> occursin(':', name), saved.value.names)
+	@test startswith(saved.value.header, "# Polynomial system saved on")
+	@test saving(save_filepath = "my_systems").value.directory == "my_systems"
 
 	# The three runs differ only in what they report.
 	best(run) = first(run.value[2].returned_results)

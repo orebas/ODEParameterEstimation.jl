@@ -1,4 +1,4 @@
-# The estimation the package runs while it is precompiled (2026-10-06). It is a
+# The estimation the package runs while it is precompiled. It is a
 # default run like any other: quiet and accurate, and it leaves the caller's
 # random stream alone. A freshly loaded package carries nothing over from it.
 
@@ -54,12 +54,23 @@ end
 	@test read(command, String) in ("ok true true 0", "skipped true true 0")
 end
 
+@testset "The registry's install check skips the workload" begin
+	withenv("JULIA_REGISTRYCI_AUTOMERGE" => "true") do
+		@test _ODEPE._in_registry_check()
+	end
+	for value in (nothing, "false", "")
+		withenv("JULIA_REGISTRYCI_AUTOMERGE" => value) do
+			@test !_ODEPE._in_registry_check()
+		end
+	end
+end
+
 @testset "The final polish works in a freshly loaded package" begin
 	# The polish differentiates an ODE solve whose solver differentiates too.
 	# ForwardDiff orders the two layers by a number fixed when each is first
 	# compiled, and the workload fixed ours at precompile time, ahead of the
-	# solver's. Every polish then failed quietly and returned its seed
-	# (2026-10-13). Only a new process starts from the precompiled state, and
+	# solver's. Every polish then failed quietly and returned its seed.
+	# Only a new process starts from the precompiled state, and
 	# this model is one whose answer before the polish is good to 1e-5 only.
 	script = """
 		using ODEParameterEstimation, ODEParameterEstimation.Examples, Random
